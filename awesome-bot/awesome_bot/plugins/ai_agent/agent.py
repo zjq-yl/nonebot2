@@ -93,6 +93,8 @@ from .voice import (
     synthesize_voice,
     transcribe_voice,
     voice_segment,
+)
+from .voice import config as voice_config
 from .web_search import (
     WEB_SEARCH_NAME,
     WEB_SEARCH_TOOL,
@@ -100,8 +102,6 @@ from .web_search import (
     search_web,
     web_search_available,
 )
-)
-from .voice import config as voice_config
 
 
 @dataclass(frozen=True)
@@ -351,13 +351,13 @@ async def _collect_messages(
 async def _call_tool(
     bot: Bot,
     event: MessageEvent,
-    if name == WEB_SEARCH_NAME:
-        return await search_web(config, arguments.get("query")), None
     name: str,
     arguments: dict[str, object],
     operation: str,
 ) -> tuple[str, int | None]:
     logger.info("模型请求调用工具：{}", name)
+    if name == WEB_SEARCH_NAME:
+        return await search_web(config, arguments.get("query")), None
     if name == "search_memory":
         query = arguments.get("query")
         if not isinstance(query, str) or not query.strip():
@@ -391,13 +391,13 @@ async def _answer(
     event: MessageEvent,
     *,
     allow_sticker: bool,
-    if web_search_available(config):
-        tools.append(WEB_SEARCH_TOOL)
 ) -> tuple[str | None, list[int], MessageSegment | None]:
     """让模型根据实际工具结果作答，待 @ 的成员和表情留给发送阶段。"""
     if client is None:
         return None, [], None
     tools = list(TOOLS)
+    if web_search_available(config):
+        tools.append(WEB_SEARCH_TOOL)
     tools.extend(available_persona_tools(event))
     if isinstance(event, GroupMessageEvent):
         tools.append(MENTION_TOOL)
@@ -406,12 +406,12 @@ async def _answer(
         tools.append(sticker_tool(catalog))
     model_client = (
         client.with_options(max_retries=0)
-    searched_web = False
         if isinstance(event, GroupMessageEvent)
         else client
     )
     mentions: list[int] = []
     sticker = None
+    searched_web = False
     tool_choice = "auto"
     for turn in range(3):
         response = await model_client.chat.completions.create(
@@ -437,18 +437,18 @@ async def _answer(
                 raise TypeError("工具参数格式错误")
             if name == STICKER_TOOL_NAME and catalog:
                 if sticker is None:
-            elif name == WEB_SEARCH_NAME and searched_web:
-                result = '{"status":"request_limit"}'
                     sticker = await select_sticker(
                         catalog, arguments.get("id"), event=event,
                         caption=arguments.get("caption"),
                     )
-                searched_web = searched_web or name == WEB_SEARCH_NAME
                 result = json.dumps({"selected": sticker is not None})
+            elif name == WEB_SEARCH_NAME and searched_web:
+                result = '{"status":"request_limit"}'
             else:
                 result, qq = await _call_tool(
                     bot, event, name, arguments, f"{turn}:{index}",
                 )
+                searched_web = searched_web or name == WEB_SEARCH_NAME
                 if qq is not None:
                     mentions.append(qq)
             called.add(name)
@@ -542,13 +542,13 @@ async def _review_reply(
     except (APIError, asyncio.TimeoutError):
         logger.debug("回复复核超时或暂时不可用")
         return draft
-    if checked == "<OK>":
-        return draft
     if not response.choices or response.choices[0].finish_reason == "length":
         return draft
     checked = (response.choices[0].message.content or "").strip()
     if checked.startswith(_REPLY_GOAL_PREFIX):
         checked = checked.partition("\n")[2].lstrip()
+    if checked == "<OK>":
+        return draft
     if not checked.startswith(_FINAL_REPLY_PREFIX):
         return draft
     revised = checked.removeprefix(_FINAL_REPLY_PREFIX).removesuffix("</FINAL>").strip()
@@ -688,6 +688,13 @@ async def _reply_to_messages(
     )
     prompt += (
         "\n先看媒体识别出的画面、文字和动作，再跟发言、@、引用及前文对照。"
+        "根据这些观察判断媒体在本轮对话里的作用、对方期待你做什么，以及应该回应谁。"
+        "选择在当前场合适合的行动，需要工具时先调用并查看结果，再完成回应。"
+        "如果对方在邀请你做你能在聊天里完成的事，直接做出来。"
+        "对方期待完成一件具体的事，且你写出了准备发送的内容时，"
+        f"在回复首行加 {_CHECK_REPLY_PREFIX}，再按原有格式写内容。"
+        "确认实际做到了再结束，无法执行的动作说明原因。不要展示分析过程。"
+    )
     if web_search_available(config):
         prompt += (
             "\n对方请你查公开资料，或问题需要核对会变化、拿不准的公开事实时，"
@@ -699,13 +706,6 @@ async def _reply_to_messages(
             "资料不一致、没有结果或搜索失败时说明证据不足，按现有依据回答。"
             "联网结果适合用文字回复，方便对方查看来源。"
         )
-        "根据这些观察判断媒体在本轮对话里的作用、对方期待你做什么，以及应该回应谁。"
-        "选择在当前场合适合的行动，需要工具时先调用并查看结果，再完成回应。"
-        "如果对方在邀请你做你能在聊天里完成的事，直接做出来。"
-        "对方期待完成一件具体的事，且你写出了准备发送的内容时，"
-        f"在回复首行加 {_CHECK_REPLY_PREFIX}，再按原有格式写内容。"
-        "确认实际做到了再结束，无法执行的动作说明原因。不要展示分析过程。"
-    )
     if must_reply:
         prompt += "\n这条消息要直接回应对方发来的内容。手头有事时也可以先回一两句。"
     elif _can_ignore_sticker_batch(batch):
@@ -778,8 +778,6 @@ async def _reply_to_messages(
         bot, messages, event, allow_sticker=mode == "sticker",
     )
     if text:
-        if text and text != _NO_REPLY:
-            text = append_search_sources(text, messages)
         text, needs_check = _REVIEW_REQUEST.subn(r"\1", text.strip(), count=1)
         used_tool = messages[-1]["role"] == "tool"
         if needs_check or vision or image_text or used_tool:
@@ -787,6 +785,8 @@ async def _reply_to_messages(
                 event, messages, text,
                 has_sticker=sticker is not None, mentions=mentions, deadline=deadline,
             )
+        if text and text != _NO_REPLY:
+            text = append_search_sources(text, messages)
     return text, mentions, sticker
 
 
