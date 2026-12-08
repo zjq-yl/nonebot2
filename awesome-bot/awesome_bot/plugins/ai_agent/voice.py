@@ -29,8 +29,30 @@ _VOICE_INVITATION = re.compile(
     r")"
 )
 _VOICE_INVITATION_SUFFIXES = (
-    "吗", "嘛", "么", "吧", "呀", "呗", "好吗", "行吗", "可以吗", "听听", "给我",
-    "我", "一下", "两句", "说说", "念", "消息", "，", ",", "。", "！", "!", "？", "?",
+    "吗",
+    "嘛",
+    "么",
+    "吧",
+    "呀",
+    "呗",
+    "好吗",
+    "行吗",
+    "可以吗",
+    "听听",
+    "给我",
+    "我",
+    "一下",
+    "两句",
+    "说说",
+    "念",
+    "消息",
+    "，",
+    ",",
+    "。",
+    "！",
+    "!",
+    "？",
+    "?",
 )
 _MAX_AUDIO_BYTES = 4 * 1024 * 1024
 _MAX_BASE64_LENGTH = 4 * ((_MAX_AUDIO_BYTES + 2) // 3)
@@ -71,7 +93,7 @@ def is_voice_invitation(text: str) -> bool:
     match = _VOICE_INVITATION.match(text)
     if match is None:
         return False
-    tail = text[match.end():].lstrip()
+    tail = text[match.end() :].lstrip()
     return bool(match["request"] or match["listen"] or match["short"]) or (
         not tail or tail.startswith(_VOICE_INVITATION_SUFFIXES)
     )

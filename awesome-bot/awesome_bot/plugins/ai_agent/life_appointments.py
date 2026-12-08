@@ -232,7 +232,10 @@ def _time_label(when: datetime, now: datetime) -> str:
 
 
 async def appointment_reply(
-    bot: int, person: int, text: str, now: datetime,
+    bot: int,
+    person: int,
+    text: str,
+    now: datetime,
 ) -> dict[str, object] | None:
     now_stamp = int(now.timestamp())
     text = text.strip().rstrip("。！!，,？?")
@@ -250,7 +253,9 @@ async def appointment_reply(
         return {"约聊状态": "缺少有效时间", "可以用的指令": "/约聊"}
     if when is None and text in _CONFIRM:
         offered_at, offered_for, due = await asyncio.to_thread(
-            _get_appointment, bot, person,
+            _get_appointment,
+            bot,
+            person,
         )
         if (
             offered_at is not None
@@ -319,8 +324,10 @@ def _private_friend(event: PrivateMessageEvent) -> bool:
 
 
 async def _handle_availability(
-    matcher: Matcher, event: PrivateMessageEvent,
-    client: AsyncOpenAI | None = None, model: str = "",
+    matcher: Matcher,
+    event: PrivateMessageEvent,
+    client: AsyncOpenAI | None = None,
+    model: str = "",
 ) -> None:
     try:
         reply = await appointment_reply(
@@ -336,8 +343,11 @@ async def _handle_availability(
         matcher.stop_propagation()
         if reply:
             text = await draft_short_reply(
-                client, model, "用已确认的约聊状态和时间回应刚发消息的朋友。",
-                {**reply, "发言": event.get_plaintext()}, timeout=5,
+                client,
+                model,
+                "用已确认的约聊状态和时间回应刚发消息的朋友。",
+                {**reply, "发言": event.get_plaintext()},
+                timeout=5,
             )
             if text:
                 await matcher.finish(text)
@@ -353,12 +363,17 @@ async def _contact_due(client: AsyncOpenAI | None = None, model: str = "") -> No
             due_items = await asyncio.to_thread(_due_appointments, bot, now)
             for person, due in due_items:
                 claimed = await asyncio.to_thread(
-                    _claim_appointment, bot, person, due, now,
+                    _claim_appointment,
+                    bot,
+                    person,
+                    due,
+                    now,
                 )
                 if not claimed:
                     continue
                 text = await draft_short_reply(
-                    client, model,
+                    client,
+                    model,
                     "已到约好的时间，问问对方现在是否方便聊。",
                     {"约定时间": datetime.fromtimestamp(due, BEIJING_TIME).isoformat()},
                     timeout=5,
@@ -372,7 +387,11 @@ async def _contact_due(client: AsyncOpenAI | None = None, model: str = "") -> No
 
 
 async def _send_appointment(
-    adapter_bot: Bot, person: int, due: int, now: int, text: str,
+    adapter_bot: Bot,
+    person: int,
+    due: int,
+    now: int,
+    text: str,
 ) -> None:
     bot = int(adapter_bot.self_id)
     try:
@@ -388,7 +407,8 @@ async def _send_appointment(
 
 
 def install_life_appointments(
-    client: AsyncOpenAI | None = None, model: str = "",
+    client: AsyncOpenAI | None = None,
+    model: str = "",
 ) -> None:
     if not config.muse_auto_life_enabled:
         return

@@ -33,7 +33,9 @@ TOOLS: list[ChatCompletionToolUnionParam] = [
             ),
             "parameters": {
                 "type": "object",
-                "properties": {"query": {"type": "string", "description": "回忆主题或查询关键词"}},
+                "properties": {
+                    "query": {"type": "string", "description": "回忆主题或查询关键词"}
+                },
                 "required": ["query"],
                 "additionalProperties": False,
             },
@@ -42,14 +44,19 @@ TOOLS: list[ChatCompletionToolUnionParam] = [
 ]
 
 
-async def _search_chat_messages(scope: ConversationScope, query: str, message_id: int) -> str:
+async def _search_chat_messages(
+    scope: ConversationScope, query: str, message_id: int
+) -> str:
     hits = await storage.api.search_chat_messages(
-        scope=scope, query=query, exclude_message_id=message_id,
+        scope=scope,
+        query=query,
+        exclude_message_id=message_id,
     )
     # 记录 ID 和相似度保留在检索层，模型只需要原话和发言归属。
     messages = [
         {
-            "content": strip_reply_metadata(hit["content"]) if hit["direction"] == "outgoing"
+            "content": strip_reply_metadata(hit["content"])
+            if hit["direction"] == "outgoing"
             else hit["content"],
             "sent_at": format_message_time(hit["time"]),
             "user_id": hit["user_id"],
@@ -60,13 +67,19 @@ async def _search_chat_messages(scope: ConversationScope, query: str, message_id
     return json.dumps({"messages": messages}, ensure_ascii=False)
 
 
-async def _related_memories(scope: ConversationScope, user_id: str, query: str) -> list[str]:
+async def _related_memories(
+    scope: ConversationScope, user_id: str, query: str
+) -> list[str]:
     recent = await db.list_memories(scope, user_id, limit=5)
     if not recent:
         return []
     # 新保存的记忆可能还在建索引，精确关键词可以直接匹配 MySQL。
     keyword = query.casefold()
-    exact = [row["content"] for row in recent if len(keyword) >= 2 and keyword in row["content"].casefold()]
+    exact = [
+        row["content"]
+        for row in recent
+        if len(keyword) >= 2 and keyword in row["content"].casefold()
+    ]
     if exact:
         return exact
     hits = await storage.api.search_memories(scope, query, top_k=5)
@@ -75,13 +88,16 @@ async def _related_memories(scope: ConversationScope, user_id: str, query: str) 
 
 async def _search_private_memory(query: str, event: PrivateMessageEvent) -> str:
     try:
-        scope = await asyncio.wait_for(private_scope(event.self_id, event.user_id), timeout=2)
+        scope = await asyncio.wait_for(
+            private_scope(event.self_id, event.user_id), timeout=2
+        )
     except Exception as exc:
         logger.warning("无法确定私聊检索范围 ({})", type(exc).__name__)
         return json.dumps({"messages": [], "status": "unavailable"})
     try:
         memories = await asyncio.wait_for(
-            _related_memories(scope, str(event.user_id), query), timeout=2,
+            _related_memories(scope, str(event.user_id), query),
+            timeout=2,
         )
         if memories:
             return json.dumps(
@@ -92,7 +108,8 @@ async def _search_private_memory(query: str, event: PrivateMessageEvent) -> str:
         logger.warning("长期记忆检索未完成，转查近期聊天 ({})", type(exc).__name__)
     try:
         return await asyncio.wait_for(
-            _search_chat_messages(scope, query, event.message_id), timeout=3,
+            _search_chat_messages(scope, query, event.message_id),
+            timeout=3,
         )
     except Exception as exc:
         logger.warning("私聊历史检索未完成 ({})", type(exc).__name__)
@@ -107,10 +124,14 @@ async def search_memory(query: str, event: MessageEvent) -> str:
         return await _search_private_memory(query, event)
     if isinstance(event, GroupMessageEvent):
         conversation_id = await storage.conversations.get_or_create_conversation(
-            self_id=str(event.self_id), message_type="group", group_id=str(event.group_id),
+            self_id=str(event.self_id),
+            message_type="group",
+            group_id=str(event.group_id),
         )
         scope = storage.api.ConversationScope(
-            self_id=str(event.self_id), conversation_id=conversation_id, message_type="group",
+            self_id=str(event.self_id),
+            conversation_id=conversation_id,
+            message_type="group",
         )
         return await _search_chat_messages(scope, query, event.message_id)
     raise ValueError("This event is not a chat message")
