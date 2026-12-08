@@ -19,6 +19,7 @@ from .memory import format_history, format_user_message
 from .minimax import reasoning_options
 from .personality import load_personality
 from .prompts import build_system_prompt
+from .short_reply import draft_short_reply
 
 if TYPE_CHECKING:
     from openai import AsyncOpenAI
@@ -32,7 +33,6 @@ _REPLY_CHANCE = 0.7
 _REPLY_TIMEOUT_SECONDS = 6
 _BUSY_WINDOW_SECONDS = 30
 _BUSY_INCOMING_MESSAGES = 4
-_FALLBACK_REPLY = "在呢，咋啦"
 _recent_pokes: set[tuple[int, int | None, int]] = set()
 
 
@@ -80,7 +80,7 @@ class PokeChat:
         if group_id is not None and _has_active_group_chat(rows, self_id, now):
             return None
         if self.client is None:
-            return _FALLBACK_REPLY
+            return None
 
         history = format_history(
             rows[-self.settings.chat_history_limit:], self_id=self_id,
@@ -107,7 +107,7 @@ class PokeChat:
             extra_body=reasoning_options(self.settings.chat_model),
         )
         text = response.choices[0].message.content if response.choices else None
-        return (text or "").strip() or _FALLBACK_REPLY
+        return (text or "").strip() or None
 
     async def respond(
         self, bot: Bot, event: PokeNotifyEvent | PrivateMessageEvent,
@@ -122,9 +122,9 @@ class PokeChat:
 
         try:
             text = await asyncio.wait_for(self._draft(event), _REPLY_TIMEOUT_SECONDS)
-        except Exception as exc:  # noqa: BLE001 - A poke can use a short local reply.
+        except Exception as exc:  # noqa: BLE001 - Optional poke replies can be skipped.
             logger.warning("戳一戳聊天生成失败 ({})", type(exc).__name__)
-            text = _FALLBACK_REPLY
+            return
         if text and (group_id is None or not self.group_busy(event.self_id, group_id)):
             await bot.send(event, text, at_sender=group_id is not None)
 
@@ -132,14 +132,14 @@ class PokeChat:
 async def _poke_sender(
     bot: Bot,
     event: PokeNotifyEvent | GroupMessageEvent | PrivateMessageEvent,
-) -> None:
+) -> bool | None:
     user_id = event.user_id
     if user_id <= 0 or user_id == event.self_id:
-        return
+        return None
     group_id = getattr(event, "group_id", None) or None
     key = (event.self_id, group_id, user_id)
     if key in _recent_pokes:
-        return
+        return None
 
     _recent_pokes.add(key)
     asyncio.get_running_loop().call_later(_COOLDOWN_SECONDS, _recent_pokes.discard, key)
@@ -150,17 +150,25 @@ async def _poke_sender(
         await bot.call_api("send_poke", _timeout=_API_TIMEOUT_SECONDS, **params)
     except OneBotV11AdapterException as exc:
         logger.warning("NapCat 戳一戳发送失败 ({})", type(exc).__name__)
-        await bot.send(event, "在呢，刚才戳不回去", at_sender=group_id is not None)
+        return False
+    return True
 
 
 async def handle_poke_command(
     bot: Bot, event: GroupMessageEvent | PrivateMessageEvent,
+    client: "AsyncOpenAI | None" = None, model: str = "",
 ) -> None:
     if isinstance(event, GroupMessageEvent) and event.anonymous is not None:
         return
     if isinstance(event, PrivateMessageEvent) and event.sub_type != "friend":
         return
-    await _poke_sender(bot, event)
+    if await _poke_sender(bot, event) is False:
+        text = await draft_short_reply(
+            client, model, "对方请你戳一下，但这次没戳成功。简短回应这个结果。",
+            {}, timeout=_REPLY_TIMEOUT_SECONDS,
+        )
+        if text:
+            await bot.send(event, text, at_sender=isinstance(event, GroupMessageEvent))
 
 
 def install_poke_handlers(
@@ -169,6 +177,12 @@ def install_poke_handlers(
     group_busy: Callable[[int, int], bool],
 ) -> None:
     chat = PokeChat(settings, client, group_busy)
+
+    async def poke_command(
+        bot: Bot, event: GroupMessageEvent | PrivateMessageEvent,
+    ) -> None:
+        await handle_poke_command(bot, event, client, settings.chat_model)
+
     # 状态插件在优先级 10 接收这两种事件，命中后即使沉默也拦截该插件。
     on_notice(rule=_poke_notice_to_me, priority=6, block=True, handlers=[chat.respond])
     on_message(
@@ -176,5 +190,5 @@ def install_poke_handlers(
     )
     on_command(
         "戳我", aliases={"戳一戳"}, priority=8,
-        block=True, handlers=[handle_poke_command],
+        block=True, handlers=[poke_command],
     )

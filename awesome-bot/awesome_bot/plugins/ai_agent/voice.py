@@ -17,7 +17,6 @@ from pydantic import Field, SecretStr
 from .minimax import MiniMaxConfig
 
 VOICE_COMMAND = "/语音"
-VOICE_TEXT_FALLBACK = "我这会儿先打字哈"
 _VOICE_INVITATION = re.compile(
     r"^(?:小黎[，、,：:\s]*)?(?:你\s*)?(?:(?:现在|今天|这会儿|这次)\s*)?"
     r"(?:"
@@ -32,15 +31,6 @@ _VOICE_INVITATION = re.compile(
 _VOICE_INVITATION_SUFFIXES = (
     "吗", "嘛", "么", "吧", "呀", "呗", "好吗", "行吗", "可以吗", "听听", "给我",
     "我", "一下", "两句", "说说", "念", "消息", "，", ",", "。", "！", "!", "？", "?",
-)
-_VOICE_CAPABILITY_DENIAL = re.compile(
-    r"(?:功能|能力|权限|语音服务|语音回复|TTS)[^。！？!?\n]{0,8}"
-    r"(?:没(?:有)?(?:开|启用|配置)|未(?:开|启用|配置)|未激活|用不了|不可用|关闭)"
-    r"|(?:没有|不支持|不具备|没开)[^。！？!?\n]{0,8}"
-    r"(?:发语音|语音条|语音功能|语音服务|这个能力|这项能力|这个功能)"
-    r"|(?:不会|不能|没法)(?:给你|用|发(?:送)?)?语音"
-    r"|(?:发不了语音|语音发不出去)",
-    re.IGNORECASE,
 )
 _MAX_AUDIO_BYTES = 4 * 1024 * 1024
 _MAX_BASE64_LENGTH = 4 * ((_MAX_AUDIO_BYTES + 2) // 3)
@@ -68,10 +58,6 @@ class VoiceConfig(MiniMaxConfig):
 config = get_plugin_config(VoiceConfig)
 
 
-class VoiceNotUnderstoodError(Exception):
-    """The batch only contained voice messages that could not be transcribed."""
-
-
 def voice_segment(event: MessageEvent) -> MessageSegment | None:
     return next((seg for seg in event.original_message if seg.type == "record"), None)
 
@@ -89,10 +75,6 @@ def is_voice_invitation(text: str) -> bool:
     return bool(match["request"] or match["listen"] or match["short"]) or (
         not tail or tail.startswith(_VOICE_INVITATION_SUFFIXES)
     )
-
-
-def is_voice_capability_denial(text: str) -> bool:
-    return _VOICE_CAPABILITY_DENIAL.search(text) is not None
 
 
 async def _read_record(bot: Bot, segment: MessageSegment) -> bytes | None:

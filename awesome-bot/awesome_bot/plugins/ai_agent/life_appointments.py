@@ -19,6 +19,7 @@ from nonebot.adapters.onebot.v11.exception import ActionFailed, NetworkError
 from nonebot.matcher import Matcher
 from nonebot.message import event_preprocessor
 from nonebot.typing import T_State
+from openai import AsyncOpenAI
 
 from .group_reply import mentions_bot
 from .life_routine import (
@@ -29,6 +30,7 @@ from .life_routine import (
     personal_plans,
 )
 from .persona_memory import BEIJING_TIME, config, is_admin_message, is_admin_private
+from .short_reply import draft_short_reply
 
 _DATABASE = (
     Path(__file__).resolve().parents[3] / "data" / "xiaoli-chat-appointments.sqlite3"
@@ -231,12 +233,12 @@ def _time_label(when: datetime, now: datetime) -> str:
 
 async def appointment_reply(
     bot: int, person: int, text: str, now: datetime,
-) -> str | None:
+) -> dict[str, object] | None:
     now_stamp = int(now.timestamp())
     text = text.strip().rstrip("。！!，,？?")
     if text in _CANCEL:
         await asyncio.to_thread(_cancel, bot, person)
-        return "好，先把约聊取消啦"
+        return {"约聊状态": "已取消"}
     command = re.fullmatch(r"/?约聊(?:\s+(.+))?", text)
     request = re.fullmatch(
         r"(?:那就|那你|那|咱们)?\s*(.+?)\s*(?:你?(?:来)?找我(?:聊天|聊)?|再聊|聊吧|聊)(?:可以吗)?",
@@ -245,7 +247,7 @@ async def appointment_reply(
     time_text = command[1] if command else request[1] if request else None
     when = _parse_time(time_text, now) if time_text else None
     if command and when is None:
-        return "可以发 /约聊 18:30，或者 /约聊 明天晚上八点"
+        return {"约聊状态": "缺少有效时间", "可以用的指令": "/约聊"}
     if when is None and text in _CONFIRM:
         offered_at, offered_for, due = await asyncio.to_thread(
             _get_appointment, bot, person,
@@ -271,9 +273,9 @@ async def _confirm_if_free(
     now: datetime,
     when: datetime,
     plans: tuple[Activity, ...],
-) -> str:
+) -> dict[str, object]:
     if when <= now:
-        return "这个时间已经过了，再约个之后的时间吧"
+        return {"约聊状态": "请求的时间已经过去"}
     reason = busy_reason(str(bot), when, plans)
     available = next_free_time(str(bot), when, plans) if reason else when
     await asyncio.to_thread(
@@ -284,15 +286,14 @@ async def _confirm_if_free(
         int(available.timestamp()),
         status="offered" if reason else "confirmed",
     )
-    label = _time_label(available, now)
-    return (
-        f"那会儿我{reason}，{label}可以吗？"
-        if reason
-        else f"好，约在{label}，到时候我来找你"
-    )
+    return {
+        "约聊状态": "提议时间，等待对方确认" if reason else "已确认，到时主动联系",
+        "时间": _time_label(available, now),
+        "原因": reason,
+    }
 
 
-async def _busy_reply(bot: int, person: int, now: datetime) -> str | None:
+async def _busy_reply(bot: int, person: int, now: datetime) -> dict[str, object] | None:
     end = busy_focus_end(str(bot), now)
     if end is None:
         return None
@@ -305,8 +306,8 @@ async def _busy_reply(bot: int, person: int, now: datetime) -> str | None:
         status="automatic",
     )
     if not booked:
-        return ""  # The same friend already has a scheduled follow-up.
-    return f"我手头有件事得忙完，{_time_label(end, now)}我来找你哈"
+        return {}  # The same friend already has a scheduled follow-up.
+    return {"约聊状态": "现在暂时有事，已经安排到时联系", "时间": _time_label(end, now)}
 
 
 def _private_friend(event: PrivateMessageEvent) -> bool:
@@ -317,7 +318,10 @@ def _private_friend(event: PrivateMessageEvent) -> bool:
     )
 
 
-async def _handle_availability(matcher: Matcher, event: PrivateMessageEvent) -> None:
+async def _handle_availability(
+    matcher: Matcher, event: PrivateMessageEvent,
+    client: AsyncOpenAI | None = None, model: str = "",
+) -> None:
     try:
         reply = await appointment_reply(
             event.self_id,
@@ -331,10 +335,15 @@ async def _handle_availability(matcher: Matcher, event: PrivateMessageEvent) -> 
     if reply is not None:
         matcher.stop_propagation()
         if reply:
-            await matcher.finish(reply)
+            text = await draft_short_reply(
+                client, model, "用已确认的约聊状态和时间回应刚发消息的朋友。",
+                {**reply, "发言": event.get_plaintext()}, timeout=5,
+            )
+            if text:
+                await matcher.finish(text)
 
 
-async def _contact_due() -> None:
+async def _contact_due(client: AsyncOpenAI | None = None, model: str = "") -> None:
     now = int(datetime.now(BEIJING_TIME).timestamp())
     for adapter_bot in get_bots().values():
         if not isinstance(adapter_bot, Bot):
@@ -343,19 +352,31 @@ async def _contact_due() -> None:
             bot = int(adapter_bot.self_id)
             due_items = await asyncio.to_thread(_due_appointments, bot, now)
             for person, due in due_items:
-                if await asyncio.to_thread(_claim_appointment, bot, person, due, now):
-                    await _send_appointment(adapter_bot, bot, person, due, now)
+                claimed = await asyncio.to_thread(
+                    _claim_appointment, bot, person, due, now,
+                )
+                if not claimed:
+                    continue
+                text = await draft_short_reply(
+                    client, model,
+                    "已到约好的时间，问问对方现在是否方便聊。",
+                    {"约定时间": datetime.fromtimestamp(due, BEIJING_TIME).isoformat()},
+                    timeout=5,
+                )
+                if text:
+                    await _send_appointment(adapter_bot, person, due, now, text)
+                else:
+                    await asyncio.to_thread(_retry_appointment, bot, person, due, now)
         except sqlite3.Error as error:
             logger.warning("小黎的约聊消息未确认发送 ({})", type(error).__name__)
 
 
 async def _send_appointment(
-    adapter_bot: Bot, bot: int, person: int, due: int, now: int
+    adapter_bot: Bot, person: int, due: int, now: int, text: str,
 ) -> None:
+    bot = int(adapter_bot.self_id)
     try:
-        await adapter_bot.send_private_msg(
-            user_id=person, message="我来啦，你现在方便聊嘛？"
-        )
+        await adapter_bot.send_private_msg(user_id=person, message=text)
     except ActionFailed as error:
         await asyncio.to_thread(_retry_appointment, bot, person, due, now)
         logger.warning("小黎的约聊消息发送失败，将重试 ({})", type(error).__name__)
@@ -366,20 +387,29 @@ async def _send_appointment(
         await asyncio.to_thread(_cancel, bot, person, due)
 
 
-def install_life_appointments() -> None:
+def install_life_appointments(
+    client: AsyncOpenAI | None = None, model: str = "",
+) -> None:
     if not config.muse_auto_life_enabled:
         return
+
+    async def handle_availability(matcher: Matcher, event: PrivateMessageEvent) -> None:
+        await _handle_availability(matcher, event, client, model)
+
+    async def contact_due() -> None:
+        await _contact_due(client, model)
+
     on_message(
         rule=_private_friend,
         priority=90,
         block=False,
-        handlers=[_handle_availability],
+        handlers=[handle_availability],
     )
     require("nonebot_plugin_apscheduler")
     from nonebot_plugin_apscheduler import scheduler
 
     scheduler.add_job(
-        _contact_due,
+        contact_due,
         "interval",
         seconds=10,
         id="xiaoli-chat-appointments",

@@ -172,8 +172,12 @@ class PokeTests(IsolatedAsyncioTestCase):
             self_id=123, user_id=789, sub_type="friend",
         )
         self.bot.call_api.side_effect = ActionFailed()
-        await poke.handle_poke_command(self.bot, command)
+        with patch.object(
+            poke, "draft_short_reply", AsyncMock(return_value="刚刚没戳到你"),
+        ) as generate:
+            await poke.handle_poke_command(self.bot, command)
+        generate.assert_awaited_once()
         self.bot.call_api.assert_awaited_once_with("send_poke", user_id=789, _timeout=5)
         self.bot.send.assert_awaited_once_with(
-            command, "在呢，刚才戳不回去", at_sender=False,
+            command, "刚刚没戳到你", at_sender=False,
         )

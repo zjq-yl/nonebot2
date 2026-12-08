@@ -235,13 +235,13 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
             patch.object(routine, "meals_for", return_value=()),
         ):
             first = await appointments.appointment_reply(1001, 551, "/约聊 10:00", now)
-            self.assertIn("12:00", first)
+            self.assertEqual(first["时间"], "今天12:00")
             due = int(end.timestamp())
             self.assertEqual(appointments._due_appointments(1001, due), [])
             accepted = await appointments.appointment_reply(
                 1001, 551, "好", now + timedelta(minutes=1),
             )
-        self.assertIn("我来找你", accepted)
+        self.assertEqual(accepted["约聊状态"], "已确认，到时主动联系")
         self.assertEqual(appointments._due_appointments(1001, due), [(551, due)])
         self.assertEqual(appointments._due_appointments(1002, due), [])
         self.assertTrue(appointments._claim_appointment(1001, 551, due, due))
@@ -277,10 +277,10 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
                 appointments.appointment_reply(1001, 551, "有空吗", now),
             )
             self.assertCountEqual(
-                replies, ["", "我手头有件事得忙完，今天11:00我来找你哈"],
+                replies, [{}, {"约聊状态": "现在暂时有事，已经安排到时联系", "时间": "今天11:00"}],
             )
             acknowledged = await appointments.appointment_reply(1001, 551, "好", now)
-            self.assertEqual(acknowledged, "")
+            self.assertEqual(acknowledged, {})
         due = int(end.timestamp())
         self.assertEqual(appointments._due_appointments(1001, due - 1), [])
         self.assertEqual(appointments._due_appointments(1001, due), [(551, due)])
@@ -371,12 +371,12 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
         ):
             appointments.install_life_appointments()
 
-        register.assert_called_once_with(
-            rule=appointments._private_friend,
-            priority=90,
-            block=False,
-            handlers=[appointments._handle_availability],
-        )
+        register.assert_called_once()
+        options = register.call_args.kwargs
+        self.assertIs(options["rule"], appointments._private_friend)
+        self.assertEqual(options["priority"], 90)
+        self.assertFalse(options["block"])
+        self.assertEqual(len(options["handlers"]), 1)
 
     async def test_due_appointment_sends_one_private_message_to_the_agreed_friend(
         self,
@@ -385,11 +385,14 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
         confirmation = await appointments.appointment_reply(
             1001, 551, "晚上八点来找我", now
         )
-        self.assertIn("20:00", confirmation)
+        self.assertEqual(confirmation["时间"], "今天20:00")
         bot = Mock(spec=appointments.Bot, self_id="1001", send_private_msg=AsyncMock())
         with (
             patch.object(appointments, "get_bots", return_value={"1001": bot}),
             patch.object(appointments, "datetime") as clock,
+            patch.object(
+                appointments, "draft_short_reply", AsyncMock(return_value="现在有空没"),
+            ) as generate,
         ):
             clock.now.return_value = now.replace(hour=19, minute=59)
             await appointments._contact_due()
@@ -398,7 +401,10 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
             await appointments._contact_due()
             await appointments._contact_due()
         bot.send_private_msg.assert_awaited_once()
-        self.assertEqual(bot.send_private_msg.await_args.kwargs["user_id"], 551)
+        generate.assert_awaited_once()
+        self.assertEqual(
+            bot.send_private_msg.await_args.kwargs, {"user_id": 551, "message": "现在有空没"},
+        )
 
     def test_personal_plan_reserves_time_but_can_not_replace_an_agreement(self) -> None:
         now = datetime(2026, 12, 12, 17, tzinfo=daily_life.BEIJING_TIME)

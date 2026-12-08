@@ -41,16 +41,6 @@ class VoiceTests(IsolatedAsyncioTestCase):
             with self.subTest(text=text):
                 self.assertFalse(voice.is_voice_invitation(text))
 
-    def test_voice_denial_looks_for_capability_language(self) -> None:
-        for text in (
-            "这能力没开", "目前不支持发语音", "语音功能尚未启用", "我不会发语音",
-        ):
-            with self.subTest(text=text):
-                self.assertTrue(voice.is_voice_capability_denial(text))
-        for text in ("我在地铁上，不方便开口", "会呀，我这会儿先打字哈", "可以呀"):
-            with self.subTest(text=text):
-                self.assertFalse(voice.is_voice_capability_denial(text))
-
     async def test_napcat_transcribes_by_message_id(self) -> None:
         bot = SimpleNamespace(call_api=AsyncMock(return_value={"text": " 你好小黎 "}))
         event = PrivateMessageEvent.model_construct(message_id=17)

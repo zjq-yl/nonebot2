@@ -138,8 +138,8 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         bot = Bot(Mock(), "123")
         sender = 555
         for content, mention, draft_text, answer in (
-            ("", True, None, "在呢，咋啦"),
-            ("小黎小黎，来一下~", False, None, "在呢，咋啦"),
+            ("", True, "怎么啦", "怎么啦"),
+            ("小黎小黎，来一下~", False, "我在呀", "我在呀"),
             ("嘿，想喊你一下", True, "<ASK_CALLER> 怎么啦", "怎么啦"),
         ):
             with self.subTest(content=content):
@@ -164,7 +164,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                     self.assertTrue(agent._should_answer(event))
                     await agent.handle_chat(bot, event, state)
 
-                self.assertEqual(draft.await_count, int(draft_text is not None))
+                draft.assert_awaited_once()
                 send.assert_awaited_once()
                 result = send.await_args.kwargs["message"]
                 self.assertEqual(result[0], MessageSegment.at(sender))
@@ -555,7 +555,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent.asyncio, "sleep", AsyncMock()),
         ):
             messages = await agent._reply_messages(
-                "".join(parts), [], speak=False, voice_requested=False, deadline=1.0,
+                "".join(parts), [], speak=False, deadline=1.0,
             )
             await agent._send_reply(bot, event, {}, messages, 1.0)
 
@@ -630,6 +630,47 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
 
         self.assertEqual(result, (draft, [], None))
         review.assert_not_awaited()
+
+    async def test_no_canned_message_when_private_generation_returns_no_draft(self) -> None:
+        message = Message("你在做什么")
+        event = PrivateMessageEvent.model_construct(
+            self_id=123, user_id=555, message_id=10, time=int(time()),
+            message=message, original_message=message, sub_type="friend",
+        )
+        bot = Mock(send=AsyncMock())
+        with (
+            patch.object(agent, "client", Mock()),
+            patch.object(
+                agent, "_reply_to_messages", AsyncMock(return_value=(None, [], None)),
+            ) as generate,
+        ):
+            await agent._reply_directly(bot, [event], {}, "private:555")
+        generate.assert_awaited_once()
+        bot.send.assert_not_awaited()
+
+    async def test_missing_voice_transcript_reaches_the_chat_model(self) -> None:
+        message = Message(MessageSegment.record("voice"))
+        event = PrivateMessageEvent.model_construct(
+            self_id=123, user_id=555, message_id=10, time=int(time()),
+            message=message, original_message=message, sub_type="friend",
+        )
+        draft = "刚没听清，能再讲一遍吗"
+        answer = AsyncMock(return_value=(draft, [], None))
+        with (
+            patch.object(agent, "_answer", answer),
+            patch.object(agent, "load_history", AsyncMock(return_value=[])),
+            patch.object(agent, "is_admin_private", return_value=False),
+            patch.object(agent, "transcribe_voice", AsyncMock(return_value=None)),
+            patch.object(
+                agent, "load_personality", AsyncMock(return_value=Mock(hints=tuple)),
+            ),
+            patch.object(agent, "_format_context_message", side_effect=lambda _, text: text),
+        ):
+            result = await agent._reply_to_messages(
+                Mock(), event, [event], mode="text", must_reply=False,
+            )
+        self.assertEqual(result, (draft, [], None))
+        self.assertIn("[语音未识别]", answer.await_args.args[1][-1]["content"])
 
     async def test_native_face_name_and_vision_reach_the_agent(self) -> None:
         face = MessageSegment("face", {"id": "351", "raw": {"faceText": "[敲敲]"}})
@@ -787,6 +828,9 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "_collect_messages", AsyncMock()) as collect,
             patch.object(agent, "learn_from_admin", AsyncMock()),
             patch.object(agent, "_reply_to_messages", generate),
+            patch.object(
+                agent, "_draft_acknowledgement", AsyncMock(return_value="刚看到哈"),
+            ) as acknowledge,
             patch.object(agent, "random", return_value=0.75),
             patch.object(chat_matcher, "finish", AsyncMock()),
         ):
@@ -798,34 +842,39 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             group_turn=None, deadline=ANY,
         )
         bot.send.assert_awaited_once()
-        self.assertEqual(
-            bot.send.await_args.args[1].extract_plain_text(), "我在呢，刚看到",
-        )
+        acknowledge.assert_awaited_once()
+        self.assertEqual(bot.send.await_args.args[1].extract_plain_text(), "刚看到哈")
 
-    async def test_urgent_call_bypasses_the_conversation_queue_and_model(self) -> None:
+    async def test_urgent_call_uses_model_without_joining_conversation_queue(self) -> None:
         group = GroupMessageEvent.model_construct(
             self_id=123, user_id=555, group_id=20, message_id=10, time=0,
             message=Message("快来快来"), original_message=Message("快来快来"),
         )
-        private = PrivateMessageEvent.model_construct(self_id=123, user_id=555)
+        private = PrivateMessageEvent.model_construct(
+            self_id=123, user_id=555, message=Message("/快来"),
+        )
         state = {agent.URGENT_CALL_KEY: True, agent.FOCUS_WINDOW_KEY: True}
         with (
             patch.object(agent, "_generate_reply", new_callable=AsyncMock) as draft,
+            patch.object(
+                agent, "draft_short_reply", AsyncMock(side_effect=["我在这", "看到了呀"]),
+            ) as generate,
             patch.object(agent, "should_quote_group_reply", return_value=True),
             patch.object(agent, "_reply_slot") as slot,
         ):
-            for event in (group, private):
+            for event, text in ((group, "我在这"), (private, "看到了呀")):
                 bot = Mock(send=AsyncMock())
                 await agent.reply_to_urgent_call(bot, event, state)
                 bot.send.assert_awaited_once()
                 self.assertEqual(
-                    bot.send.await_args.args[1].extract_plain_text(), "我来了，咋啦",
+                    bot.send.await_args.args[1].extract_plain_text(), text,
                 )
                 self.assertEqual(
                     bot.send.await_args.kwargs,
                     {"at_sender": True} if event is group else {},
                 )
         draft.assert_not_awaited()
+        self.assertEqual(generate.await_count, 2)
         slot.assert_not_called()
 
     async def test_model_decides_whether_same_speaker_is_continuing(self) -> None:
@@ -841,6 +890,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
 
         bot = Mock(send=AsyncMock())
         answer = AsyncMock(side_effect=[
+            ("<ASK_CALLER>在呢，咋啦", [], None),
             ("<CONTINUE>\n你好呀，我在呢", [], None),
             ("<CONTINUE>\n我在整理资料助手", [], None),
             ("<CONTINUE>\n一个能给出处的问答助手", [], None),
@@ -890,8 +940,8 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 "一个能给出处的问答助手", "可以，你想先问谁",
             ],
         )
-        self.assertEqual(answer.await_count, 6)
-        first_prompt = answer.await_args_list[0].args[1][-1]["content"]
+        self.assertEqual(answer.await_count, 7)
+        first_prompt = answer.await_args_list[1].args[1][-1]["content"]
         self.assertIn("在呢，咋啦", first_prompt)
         self.assertTrue(first_prompt.endswith("你好"))
         optional.assert_not_awaited()
@@ -952,6 +1002,10 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "_recent_group_replies", {}),
             patch.object(agent, "client", Mock()),
             patch.object(agent, "_reply_to_messages", reply),
+            patch.object(
+                agent, "_draft_acknowledgement",
+                AsyncMock(side_effect=["今天周二呀", "刚看到，今天周二"]),
+            ) as acknowledge,
         ):
             await agent.handle_chat(bot, event, {agent.FOCUS_WINDOW_KEY: True})
             reply.assert_not_awaited()
@@ -962,16 +1016,15 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             sent_text = "".join(
                 call.args[1].extract_plain_text() for call in bot.send.await_args_list
             )
-            self.assertEqual(
-                sent_text.replace("，", ""), agent._CHAT_UNAVAILABLE.replace("，", ""),
-            )
+            self.assertEqual(sent_text, "今天周二呀")
 
             await agent.handle_chat(bot, event, {})
             self.assertEqual(
                 bot.send.await_args.args[1].extract_plain_text(),
-                agent._GROUP_REPLY_TIMEOUT_ACK,
+                "刚看到，今天周二",
             )
             self.assertTrue(bot.send.await_args.kwargs["at_sender"])
+            self.assertEqual(acknowledge.await_count, 2)
 
     async def test_a_sticker_selected_by_the_model_can_be_the_entire_reply(self) -> None:
         message = Message("很好笑哈哈")
@@ -1136,7 +1189,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         answer = AsyncMock(side_effect=[
             ("<VOICE_REPLY>\n在呢，听得见嘛", [], None),
             ("我这会儿不方便开口", [], None),
-            ("这能力没开", [], None),
         ])
         personality = Mock(hints=Mock(return_value=()))
         synthesize = AsyncMock(return_value=record)
@@ -1157,12 +1209,10 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             await agent._reply_directly(bot, [event], {}, "private:555")
             await agent._reply_directly(bot, [event], {}, "private:555")
-            await agent._reply_directly(bot, [event], {}, "private:555")
 
         draw.assert_not_called()
         self.assertIn("熟悉程度", answer.await_args.args[1][0]["content"])
         synthesize.assert_awaited_once_with("在呢，听得见嘛", timeout=None)
-        first, second, third = bot.send.await_args_list
+        first, second = bot.send.await_args_list
         self.assertEqual(list(first.args[1]), [record])
         self.assertEqual(second.args[1].extract_plain_text(), "我这会儿不方便开口")
-        self.assertEqual(third.args[1].extract_plain_text(), "我这会儿先打字哈")
