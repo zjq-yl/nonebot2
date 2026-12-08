@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from pydantic import Field, model_validator
+from pydantic import Field, SecretStr, model_validator
 
 from .minimax import MiniMaxConfig
 
@@ -19,6 +19,8 @@ class Config(MiniMaxConfig):
     group_idle_chat_seconds: float = Field(default=0.0, ge=0, le=86400)
     memory_auto_enabled: bool = True
     memory_structured_output: bool = False
+    minimax_web_search_enabled: bool = True
+    minimax_web_search_api_key: SecretStr = SecretStr("")
 
     @model_validator(mode="after")
     def use_minimax(self) -> Config:

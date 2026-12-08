@@ -89,6 +89,12 @@ xvfb-run -a "$HOME/Napcat/opt/QQ/qq" --no-sandbox
 
 生图和视频在私聊用指令触发，允许的账号由 `MINIMAX_MEDIA_ALLOWED_USERS` 或 `SUPERUSERS` 设置。每次生成一张图或一段 5 秒的 768P 视频。视频会先返回任务号，完成后发送到当前私聊。也可用 `/视频状态 任务号` 查询。
 
+## 联网搜索
+
+在私聊或小黎正在回应你的群聊里，可以直接问需要核实的问题，例如「查一下 NoneBot 的 OneBot V11 反向 WebSocket 官方说明，帮我总结要怎么配」。模型根据问题决定是否搜索，读完资料再用自己的话回答，并附上来源链接。
+
+默认使用已配置的 MiniMax M Plan 网页搜索权限。搜索密钥和聊天密钥分开时，在 `.env` 填写 `MINIMAX_WEB_SEARCH_API_KEY`。可以用 `MINIMAX_WEB_SEARCH_ENABLED=false` 关闭。更改配置后重启 NoneBot。每轮最多请求一次搜索，搜索阶段最多等待 4 秒。[MiniMax 网页搜索文档](https://platform.minimax.io/docs/m-plan/mcp-guide)
+
 ## QQ 语音
 
 在私聊里直接发 QQ 语音即可。群里 @ 小黎或用语音回复她的消息，会进入回复队列。普通群语音也适用群聊的接话规则。
