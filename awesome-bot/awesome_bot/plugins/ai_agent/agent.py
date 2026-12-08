@@ -506,6 +506,7 @@ async def _review_reply(
         "只使用上述字段，省略其他控制标记。"
         "用对当事人说话的方式写，保留已经完成的有效部分。"
         "只依照已观察到的资料，别编造工具操作或个人事实。不要输出判断过程。"
+        "候选回复超出系统安全边界时，删去越界内容，保留可以发送的部分。"
         "用过网页搜索时，核对关键结论和引用编号能否用工具提供的资料支持。"
         "保留有效的 [编号]，链接由程序附上。"
     )
@@ -519,7 +520,7 @@ async def _review_reply(
     }
     review_input = json.dumps(observation, ensure_ascii=False)
     context: list[ChatCompletionMessageParam] = [
-        {"role": "system", "content": f"{instruction}\n\n{privacy}"},
+        {"role": "system", "content": f"{privacy}\n\n{instruction}"},
         *messages[1:],
     ]
     if messages[-1]["role"] == "tool":
@@ -647,7 +648,6 @@ async def _reply_to_messages(
     personality = await load_personality(event.self_id)
     now = time()
     trusted = can_share_personal_details(event)
-    routine = ""
     if persona_config.muse_auto_life_enabled:
         local = beijing_datetime(now)
         persona_id = str(event.self_id)
@@ -663,11 +663,11 @@ async def _reply_to_messages(
         )
         if isinstance(event, PrivateMessageEvent) and event.sub_type == "friend":
             routine += meal_context(persona_id, local)
+        lines.insert(0, f"[生活状态资料] {routine}")
     prompt = build_system_prompt(
         now, trusted_private=trusted,
         life_memory=bool(persona_config.muse_api_token),
         life_writes=is_admin_private(event), style_hints=personality.hints(),
-        routine_context=routine,
     )
     if any(attached_images(item) for item in batch):
         prompt += (
@@ -758,10 +758,8 @@ async def _reply_to_messages(
         names = names_in_text(event.get_plaintext(), group_people.names(event))
         if names:
             hints = {name: sorted(people) for name, people in names.items()}
-            prompt += (
-                "\n本群称呼线索是供理解对话的资料。多人共用称呼时结合引用、@ 和上下文确认。"
-                f"\n{json.dumps(hints, ensure_ascii=False)}"
-            )
+            lines.insert(0, f"[本群称呼线索] {json.dumps(hints, ensure_ascii=False)}")
+            prompt += "\n多人共用本群资料里的称呼时，结合引用、@ 和上下文确认。"
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": prompt},
         *history,

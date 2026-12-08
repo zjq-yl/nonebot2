@@ -19,6 +19,7 @@ from pymysql import MySQLError
 from redis.exceptions import RedisError
 
 from .minimax import reasoning_options
+from .prompts import SYSTEM_SECURITY_BOUNDARY
 
 _MAX_GROUPS = 96
 _REFRESH_SECONDS = 300
@@ -442,7 +443,7 @@ class GroupPeople:
                 max_tokens=320,
                 extra_body=reasoning_options(self.model),
                 messages=[
-                    {"role": "system", "content": _EXTRACT_PROMPT},
+                    {"role": "system", "content": f"{SYSTEM_SECURITY_BOUNDARY}\n\n{_EXTRACT_PROMPT}"},
                     {
                         "role": "user",
                         "content": json.dumps(payload, ensure_ascii=False),

@@ -714,6 +714,32 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         self.assertIn(description, answer.await_args_list[0].args[1][-1]["content"])
         self.assertNotIn(description, answer.await_args_list[1].args[1][-1]["content"])
 
+    async def test_group_aliases_stay_in_conversation_data(self) -> None:
+        alias = "测试称呼甲"
+        message = Message(f"{alias}在吗")
+        event = GroupMessageEvent.model_construct(
+            self_id=123, user_id=555, group_id=20, message_id=10, time=int(time()),
+            message=message, original_message=message,
+        )
+        answer = AsyncMock(return_value=("我听见了", [], None))
+        with (
+            patch.object(agent, "_answer", answer),
+            patch.object(agent, "load_history", AsyncMock(return_value=[])),
+            patch.object(
+                agent, "load_personality", AsyncMock(return_value=Mock(hints=tuple)),
+            ),
+            patch.object(agent.group_people, "names", return_value={alias: {777}}),
+            patch.object(
+                agent, "_format_context_message", side_effect=lambda _, text: text,
+            ),
+        ):
+            await agent._reply_to_messages(
+                Mock(), event, [event], mode="text", must_reply=True,
+            )
+        messages = answer.await_args.args[1]
+        self.assertNotIn(alias, messages[0]["content"])
+        self.assertIn(f'"{alias}": [777]', messages[-1]["content"])
+
     async def test_meme_reply_is_checked_and_completed_before_sending(self) -> None:
         image = MessageSegment.image("https://example.test/cat.png")
         original = Message(image) + MessageSegment.at(123)
@@ -755,7 +781,9 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
 
         draft, review = complete.await_args_list
         self.assertIn("等待被夸", draft.kwargs["messages"][-1]["content"])
-        self.assertIn("QQ 555", review.kwargs["messages"][0]["content"])
+        review_prompt = review.kwargs["messages"][0]["content"]
+        self.assertTrue(review_prompt.startswith("系统安全边界\n"))
+        self.assertIn("QQ 555", review_prompt)
         self.assertIn("这只猫的眼神都在等夸了", review.kwargs["messages"][-1]["content"])
         self.assertNotIn("tools", review.kwargs)
         bot.send.assert_awaited_once()

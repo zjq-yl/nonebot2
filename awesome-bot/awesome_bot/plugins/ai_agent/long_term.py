@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict
 
 from .config import Config
 from .minimax import reasoning_options
+from .prompts import SYSTEM_SECURITY_BOUNDARY
 
 storage = require("db_storage")
 
@@ -145,7 +146,7 @@ async def _sync_index(
 
 async def _extract(sources: list[dict], existing: list[dict]) -> Extraction:
     messages = [
-        {"role": "system", "content": _EXTRACTION_PROMPT},
+        {"role": "system", "content": f"{SYSTEM_SECURITY_BOUNDARY}\n\n{_EXTRACTION_PROMPT}"},
         {"role": "user", "content": json.dumps(
             {"messages": sources, "existing": existing}, ensure_ascii=False,
         )},

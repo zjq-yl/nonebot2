@@ -31,7 +31,12 @@ from .life_routine import (
 from .life_work import run_work_check
 from .minimax import reasoning_options
 from .persona_memory import BEIJING_TIME, TOPICS, config, is_admin_private, request_life
-from .prompts import beijing_clock_label, beijing_date_label, build_persona_context
+from .prompts import (
+    SYSTEM_SECURITY_BOUNDARY,
+    beijing_clock_label,
+    beijing_date_label,
+    build_persona_context,
+)
 from .work_schedule import (
     HANDOFF_START,
     LUNCH_END,
@@ -225,8 +230,15 @@ async def _draft_decision(
             encoding="utf-8",
         )
     current_time = beijing_clock_label(now.timestamp())
+    # 存档中的安排名称可能来自模型输出，随其他生活资料一起传入。
+    plans = await asyncio.to_thread(personal_plans, persona_id, now)
+    if plans:
+        reference["已有个人安排"] = [
+            f"{activity.start:%m-%d %H:%M}到{activity.end:%H:%M}，{activity.name}"
+            for activity in plans
+        ]
     prompt = (
-        f"{build_persona_context(today)}\n\n"
+        f"{SYSTEM_SECURITY_BOUNDARY}\n\n{build_persona_context(today)}\n\n"
         f"当前北京时间是 {current_time}。"
         f"这次要写入生活时间线的日期是 {beijing_date_label(today)}。\n"
         f"{work_status(now, include_tasks=True)}\n"
@@ -238,12 +250,6 @@ async def _draft_decision(
         prompt += (
             f"\n今天预定的工作重点是{focus.title}。"
             f"上午{focus.morning}，下午{focus.afternoon}。"
-        )
-    plans = await asyncio.to_thread(personal_plans, persona_id, now)
-    for activity in plans:
-        prompt += (
-            f"\n已有个人安排 {activity.start:%m-%d %H:%M}到{activity.end:%H:%M}"
-            f"，{activity.name}。"
         )
     response = await client.with_options(
         timeout=30, max_retries=0
