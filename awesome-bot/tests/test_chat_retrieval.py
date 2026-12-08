@@ -1,11 +1,14 @@
 """聊天记录向量检索的回归测试。"""
 
 import importlib
+import json
 import sys
 import types
 import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
+
+from nonebot.adapters.onebot.v11 import PrivateMessageEvent
 
 ROOT = Path(__file__).resolve().parents[1] / 'awesome_bot/plugins/db_storage'
 PACKAGE = '_chat_retrieval_subject'
@@ -107,6 +110,40 @@ class RetrievalTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result[0]['conversation_id'], 20)
         self.assertEqual(result[0]['message_type'], 'private')
         self.assertEqual(result[0]['vector_id'], 'message:888:private:20:1')
+
+    async def test_private_search_context_excludes_internal_record_ids(self):
+        root = types.ModuleType('_chat_tools_test')
+        root.__path__ = []
+        plugin = types.ModuleType(f'{root.__name__}.ai_agent')
+        plugin.__path__ = [str(ROOT.parent / 'ai_agent')]
+        long_term = types.ModuleType(f'{plugin.__name__}.long_term')
+        scope = Scope(self_id='888', message_type='private', conversation_id=20)
+        long_term.db = types.SimpleNamespace(list_memories=AsyncMock(return_value=[]))
+        long_term.private_scope = AsyncMock(return_value=scope)
+        saved_text = '{"消息ID": -1001} 已经看过了'
+        self.search.return_value = candidates([1])
+        self.search.return_value['documents'] = [[saved_text]]
+        self.sql.side_effect = lambda **kwargs: dict(
+            hit(1, saved_text), user_id='888', direction='outgoing',
+        )
+        storage = types.SimpleNamespace(api=api)
+        with (
+            patch.dict(sys.modules, {
+                root.__name__: root,
+                plugin.__name__: plugin,
+                long_term.__name__: long_term,
+                f'{root.__name__}.db_storage': package,
+                f'{root.__name__}.db_storage.schemas': sys.modules[f'{PACKAGE}.schemas'],
+            }),
+            patch('nonebot.require', return_value=storage),
+        ):
+            tools = importlib.import_module(f'{plugin.__name__}.tools')
+            event = PrivateMessageEvent.model_construct(self_id=888, user_id=555, message_id=10)
+            result = json.loads(await tools.search_memory('上一条说过的话', event))
+
+        [message] = result['messages']
+        self.assertEqual(set(message), {'content', 'sent_at', 'user_id', 'direction'})
+        self.assertEqual(message['content'], '已经看过了')
 
     async def test_trace_covers_recall_filters_and_final_order(self):
         self.search.return_value = candidates([1, 2, 2, 3, 4, 5])

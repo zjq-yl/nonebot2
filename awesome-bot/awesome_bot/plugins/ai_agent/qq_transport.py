@@ -1,6 +1,7 @@
 """Guard chat replies when the NapCat connection changes during generation."""
 
 import asyncio
+import json
 from typing import Any
 
 from nonebot import logger
@@ -11,6 +12,28 @@ from starlette.websockets import WebSocketDisconnect
 
 _RECONNECT_GRACE_SECONDS = 3.0
 _RECONNECT_POLL_SECONDS = 0.2
+_REPLY_ID_FIELDS = {
+    "消息ID", "引用消息ID", "message_id", "reply_to_message_id", "message_record_id",
+}
+_REPLY_METADATA_FIELDS = _REPLY_ID_FIELDS | {"@对象QQ"}
+
+
+def strip_reply_metadata(text: str) -> str:
+    """去掉位于正文开头、符合旧版消息元数据格式的对象。"""
+    if not text.startswith("{"):
+        return text
+    try:
+        metadata, end = json.JSONDecoder().raw_decode(text)
+    except json.JSONDecodeError:
+        return text
+    if not isinstance(metadata, dict) or metadata.keys() - _REPLY_METADATA_FIELDS:
+        return text
+    ids = _REPLY_ID_FIELDS & metadata.keys()
+    if not ids or any(type(metadata[field]) is not int for field in ids):
+        return text
+    if end < len(text) and not text[end].isspace():
+        return text
+    return text[end:].lstrip()
 
 
 def _has_send_route(bot: Bot) -> bool:

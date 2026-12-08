@@ -9,6 +9,7 @@ from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageEvent
 from openai.types.chat import ChatCompletionMessageParam
 
 from .prompts import format_message_time
+from .qq_transport import strip_reply_metadata
 from .stickers import cached_sticker_description, media_hint
 
 storage = require("db_storage")
@@ -65,20 +66,24 @@ async def load_conversation_history(
     )
 
 
-def _group_addressing(row: dict, segments: list[dict]) -> str:
-    metadata = {}
-    if (message_id := row.get("message_id")) is not None:
-        metadata["消息ID"] = message_id
-    if (reply_id := row.get("reply_to_message_id")) is not None:
-        metadata["引用消息ID"] = reply_id
-    targets = [
-        str(segment["data"]["qq"])
+def _group_addressing(segments: list[dict], quoted: dict | None, self_id: str) -> str:
+    parts = [
+        "[@全体成员]" if segment["data"]["qq"] == "all"
+        else f"[@群成员 QQ:{segment['data']['qq']}]"
         for segment in segments
         if segment["type"] == "at" and (segment.get("data") or {}).get("qq")
     ]
-    if targets:
-        metadata["@对象QQ"] = targets
-    return json.dumps(metadata, ensure_ascii=False) if metadata else ""
+    if quoted is not None:
+        source = quoted["text_content"] or ""
+        own_reply = quoted["direction"] == "outgoing" and str(quoted["user_id"]) == self_id
+        if own_reply:
+            source = strip_reply_metadata(source)
+        excerpt = " ".join(source.split())[:120]
+        speaker = "你" if own_reply else (
+            "匿名成员" if quoted.get("anonymous") else f"QQ {quoted['user_id']}"
+        )
+        parts.append(f"[引用 {speaker} 的发言] {json.dumps(excerpt, ensure_ascii=False)}")
+    return " ".join(parts)
 
 
 def format_history(
@@ -88,12 +93,16 @@ def format_history(
 ) -> list[ChatCompletionMessageParam]:
     # 保留最近内容，限制模型输入体积；完整原文仍然保留在数据库。
     history: list[ChatCompletionMessageParam] = []
+    by_id = {row["message_id"]: row for row in rows if row.get("message_id") is not None}
     remaining = max_chars
     for row in reversed(rows):
         # 本批消息会另行放进最新一轮，历史里再放一次会干扰发言顺序。
         if row.get("message_id") in batch_message_ids:
             continue
+        outgoing = row["direction"] == "outgoing" and str(row["user_id"]) == self_id
         content = row["text_content"] or ""
+        if outgoing:
+            content = strip_reply_metadata(content)
         segments = row["message"]
         if isinstance(segments, str):
             segments = json.loads(segments)
@@ -113,10 +122,12 @@ def format_history(
             content = " ".join(f"[{seg['type']}]" for seg in segments if seg["type"] != "text")
         if not content:
             continue
-        if include_group_addressing and (addressing := _group_addressing(row, segments)):
-            content = f"{addressing} {content}"
-        outgoing = row["direction"] == "outgoing" and str(row["user_id"]) == self_id
         if not outgoing:
+            if include_group_addressing:
+                quoted = by_id.get(row.get("reply_to_message_id"))
+                addressing = _group_addressing(segments, quoted, self_id)
+                if addressing:
+                    content = f"{addressing}\n{content}"
             content = format_user_message(
                 row["user_id"], row["sender"], content, row["time"], row.get("anonymous"),
             )

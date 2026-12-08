@@ -69,7 +69,7 @@ from .persona_memory import config as persona_config
 from .personality import learn_from_admin, load_personality
 from .poke import install_poke_handlers
 from .prompts import beijing_datetime, build_system_prompt, chat_privacy_context
-from .qq_transport import send_chat_message
+from .qq_transport import send_chat_message, strip_reply_metadata
 from .short_reply import draft_short_reply
 from .sticker_vision import describe_sticker
 from .stickers import (
@@ -844,6 +844,11 @@ async def _generate_reply(
                 return None
         speak = speak or (auto_voice and text.startswith(_VOICE_REPLY_PREFIX))
         text = text.removeprefix(_VOICE_REPLY_PREFIX).strip()
+        header, separator, body = text.partition("\n")
+        if header.rstrip() == _TEXT_BURST_PREFIX and separator:
+            text = f"{_TEXT_BURST_PREFIX}\n{strip_reply_metadata(body.lstrip())}".rstrip()
+        else:
+            text = strip_reply_metadata(text)
         if sticker is not None:
             caption = "" if text in {_NO_REPLY, _TEXT_BURST_PREFIX} else text
             return caption, mentions, False, sticker
@@ -1002,6 +1007,7 @@ async def _choose_group_topic_reply(
         ),
     )
     events = []
+    batch_positions = {event.message_id: index for index, event in enumerate(batch, 1)}
     directory = group_people.names(latest)
     for index, event in enumerate(batch):
         content = " ".join(group_message_text(event).split())[:400]
@@ -1014,13 +1020,12 @@ async def _choose_group_topic_reply(
         aliases = names_in_text(event.get_plaintext(), directory)
         events.append({
             "编号": index + 1,
-            "消息ID": event.message_id,
             "发送者QQ": event.user_id if event.anonymous is None else None,
             "@对象QQ": [
                 str(segment.data.get("qq", ""))
                 for segment in event.original_message if segment.type == "at"
             ],
-            "引用消息ID": event.reply.message_id if event.reply else None,
+            "引用本批编号": batch_positions.get(event.reply.message_id) if event.reply else None,
             "引用对象QQ": event.reply.sender.user_id if event.reply else None,
             "可选目标": index in allowed,
             "小黎刚回复过此人": index in followups,
@@ -1057,6 +1062,7 @@ async def _choose_group_topic_reply(
     )
     if selected is None:
         return None
+    selected = replace(selected, text=strip_reply_metadata(selected.text))
     caption, sticker_id, _ = split_group_sticker(selected.text)
     if sticker_id is not None and sticker_id in catalog:
         return selected
@@ -1246,7 +1252,8 @@ async def _reply_directly(
                 text.startswith(_ASK_CALLER_PREFIX) or group_call_only(latest)
             ):
                 stage = "发送"
-                if question := text.removeprefix(_ASK_CALLER_PREFIX).strip():
+                question = strip_reply_metadata(text.removeprefix(_ASK_CALLER_PREFIX).strip())
+                if question:
                     await _ask_group_caller(bot, latest, question, deadline)
                 return
             stage = "语音合成"

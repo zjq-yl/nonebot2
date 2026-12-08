@@ -19,6 +19,7 @@ from .memory import format_history, format_user_message
 from .minimax import reasoning_options
 from .personality import load_personality
 from .prompts import build_system_prompt
+from .qq_transport import strip_reply_metadata
 from .short_reply import draft_short_reply
 
 if TYPE_CHECKING:
@@ -107,7 +108,7 @@ class PokeChat:
             extra_body=reasoning_options(self.settings.chat_model),
         )
         text = response.choices[0].message.content if response.choices else None
-        return (text or "").strip() or None
+        return strip_reply_metadata((text or "").strip()) or None
 
     async def respond(
         self, bot: Bot, event: PokeNotifyEvent | PrivateMessageEvent,

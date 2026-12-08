@@ -21,6 +21,7 @@ from .memory import load_conversation_history, load_history
 from .minimax import reasoning_options
 from .persona_memory import can_share_personal_details, is_admin_private
 from .prompts import build_system_prompt
+from .qq_transport import strip_reply_metadata
 
 if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessageParam
@@ -143,7 +144,7 @@ class GroupBridge:
             extra_body=reasoning_options(self.settings.chat_model),
         )
         content = response.choices[0].message.content if response.choices else ""
-        text = (content or "").strip()
+        text = strip_reply_metadata((content or "").strip())
         if not text or text == "<NO_REPLY>":
             raise GroupBridgeError("这次没能生成合适的回答")
         return text

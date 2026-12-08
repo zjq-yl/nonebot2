@@ -9,6 +9,7 @@ from openai import APIError, AsyncOpenAI
 
 from .minimax import reasoning_options
 from .prompts import build_system_prompt
+from .qq_transport import strip_reply_metadata
 
 
 async def draft_short_reply(
@@ -45,5 +46,5 @@ async def draft_short_reply(
         return None
     if not result.choices or result.choices[0].finish_reason == "length":
         return None
-    text = (result.choices[0].message.content or "").strip()
+    text = strip_reply_metadata((result.choices[0].message.content or "").strip())
     return text if text and not text.startswith("<") else None

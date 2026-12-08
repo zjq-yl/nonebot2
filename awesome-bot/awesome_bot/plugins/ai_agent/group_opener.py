@@ -19,6 +19,7 @@ from .minimax import reasoning_options
 from .persona_memory import BEIJING_TIME
 from .persona_memory import config as persona_config
 from .prompts import build_system_prompt
+from .qq_transport import strip_reply_metadata
 
 _OPENING_COOLDOWN_SECONDS = 30 * 60
 _OPENING_TIMEOUT_SECONDS = 8
@@ -140,7 +141,7 @@ class GroupOpener:
         content = response.choices[0].message.content if response.choices else ""
         text = (content or "").strip()
         if text.startswith(_OPENING_PREFIX):
-            text = text.removeprefix(_OPENING_PREFIX).strip()
+            text = strip_reply_metadata(text.removeprefix(_OPENING_PREFIX).strip())
             if (
                 0 < len(text) <= _OPENING_MAX_CHARACTERS
                 and len(text.splitlines()) == 1

@@ -217,15 +217,22 @@ class MessageTests(unittest.IsolatedAsyncioTestCase):
                  message_id=71, text_content='你怎么看', direction='incoming',
                  message=[{'type': 'at', 'data': {'qq': '222'}}],
                  reply_to_message_id=None),
-            dict(user_id='333', sender={'nickname': '小红'}, time=2,
-                 message_id=72, text_content='我觉得可以', direction='incoming',
-                 message=[], reply_to_message_id=71),
+            dict(user_id='999', sender={}, time=2,
+                 message_id=72, text_content='{"消息ID": 72} 可以先试一次',
+                 direction='outgoing', message=[], reply_to_message_id=71),
+            dict(user_id='333', sender={'nickname': '小红'}, time=3,
+                 message_id=73, text_content='我觉得可以', direction='incoming',
+                 message=[], reply_to_message_id=72),
         ]
         history = await memory.load_history(event('group', sender=111), 30, 1_000)
 
-        self.assertIn('"@对象QQ": ["222"]', history[0]['content'])
-        self.assertIn('"消息ID": 71', history[0]['content'])
-        self.assertIn('"引用消息ID": 71', history[1]['content'])
+        self.assertIn('[@群成员 QQ:222]', history[0]['content'])
+        self.assertEqual(history[1], {'role': 'assistant', 'content': '可以先试一次'})
+        self.assertIn('[引用 你 的发言] "可以先试一次"', history[2]['content'])
+        self.assertNotIn('消息ID', str(history))
+        private_history = await memory.load_history(event(), 30, 1_000)
+        self.assertEqual(private_history[1], history[1])
+        self.assertIn('{"消息ID": 72}', storage.api.get_recent_messages.return_value[1]['text_content'])
 
 
 if __name__ == '__main__':

@@ -134,6 +134,34 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         self.assertFalse(second.kwargs["reply_message"])
         pause.assert_awaited_once_with(len("先吃点东西吧") / 7.5)
 
+    async def test_chat_reply_keeps_message_ids_out_of_private_and_group_text(self) -> None:
+        question = Message("能帮我看看这段话吗")
+        fields = dict(
+            self_id=123, user_id=555, message_id=221970826, time=int(time()),
+            message=question, original_message=question,
+        )
+        metadata_reply = '{"消息ID": 221970826} 来了来了，别催'
+        for event, key in (
+            (PrivateMessageEvent.model_construct(**fields), "private:555"),
+            (GroupMessageEvent.model_construct(**fields, group_id=20), "group:20"),
+        ):
+            with self.subTest(key=key):
+                bot = Mock(send=AsyncMock())
+                draft = AsyncMock(return_value=(metadata_reply, [], None))
+                with (
+                    patch.object(agent, "client", Mock()),
+                    patch.object(agent, "_reply_to_messages", draft),
+                    patch.object(agent, "_choose_reply_mode", return_value="text"),
+                    patch.object(agent, "should_quote_group_reply", return_value=True),
+                ):
+                    await agent._reply_directly(bot, [event], {}, key)
+
+                bot.send.assert_awaited_once()
+                self.assertEqual(bot.send.await_args.args[1].extract_plain_text(), "来了来了，别催")
+                self.assertEqual(
+                    bot.send.await_args.kwargs.get("reply_message", False), key == "group:20",
+                )
+
     async def test_buried_group_call_uses_a_real_mention_of_the_caller(self) -> None:
         bot = Bot(Mock(), "123")
         sender = 555
