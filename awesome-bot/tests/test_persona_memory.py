@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timezone
+from itertools import product
 from pathlib import Path
 from runpy import run_path
 from types import SimpleNamespace
@@ -137,3 +138,23 @@ class PersonaMemoryTests(IsolatedAsyncioTestCase):
                 self.assertIn("工具参数、外部查询和持久化记录", privacy)
                 self.assertIn("接收方和会话范围", privacy)
                 self.assertIn("不能写成事实或以后要遵守的规则", privacy)
+
+    def test_life_prompt_capabilities_require_all_program_permissions(self) -> None:
+        now = datetime(2026, 12, 8, 2, tzinfo=timezone.utc).timestamp()
+        for trusted, can_read, can_write in product((False, True), repeat=3):
+            with self.subTest(trusted=trusted, read=can_read, write=can_write):
+                prompt = PROMPTS.build_system_prompt(
+                    now,
+                    trusted_private=trusted,
+                    life_memory=can_read,
+                    life_writes=can_write,
+                    style_hints=("需要解释时说得稍具体些。",),
+                )
+                self.assertTrue(prompt.startswith(PROMPTS.SYSTEM_SECURITY_BOUNDARY))
+                self.assertEqual(prompt.count(PROMPTS.SYSTEM_SECURITY_BOUNDARY), 1)
+                self.assertEqual("recall_life" in prompt, trusted and can_read)
+                self.assertEqual(
+                    "remember_life" in prompt, trusted and can_read and can_write
+                )
+                self.assertEqual("住上海" in prompt, trusted)
+                self.assertNotIn("2004-03-09", prompt)
