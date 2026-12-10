@@ -255,7 +255,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         bot.send.assert_awaited_once()
         self.assertEqual(bot.send.await_args.args[1].extract_plain_text(), text)
 
-    async def test_group_topic_reply_sends_independent_onebot_messages(self) -> None:
+    async def test_group_topic_reply_sends_one_onebot_message(self) -> None:
         event = GroupMessageEvent.model_construct(
             self_id=123,
             user_id=555,
@@ -291,14 +291,13 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             await agent._run_group_topic(bot, {}, "123:group:20", topic, 8)
 
         calls = send.await_args_list
-        self.assertEqual([call.args for call in calls], [("send_msg",), ("send_msg",)])
+        self.assertEqual([call.args for call in calls], [("send_msg",)])
         self.assertEqual(
             [call.kwargs["message"].extract_plain_text() for call in calls],
-            ["这题我也遇到过。", "更新之后就好了"],
+            ["这题我也遇到过。更新之后就好了"],
         )
-        self.assertEqual([call.kwargs["group_id"] for call in calls], [20, 20])
-        pause.assert_awaited_once()
-        self.assertAlmostEqual(pause.await_args.args[0], 0.2)
+        self.assertEqual([call.kwargs["group_id"] for call in calls], [20])
+        pause.assert_not_awaited()
 
     async def test_buried_question_is_kept_for_recheck_and_quoted(self) -> None:
         original = Message("怎么把这条日志打开？")
@@ -746,7 +745,9 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             (text, ["你这也太拼了", "先吃点东西吧"], True),
         )
 
-    async def test_group_finishes_a_reply_after_the_first_send_deadline(self) -> None:
+    async def test_group_reply_uses_one_message_even_with_multiple_sentences(
+        self,
+    ) -> None:
         parts = [
             "我刚看到你说「终于忙完啦！」。",
             "今天也太拼了。",
@@ -780,14 +781,14 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
 
         draw.assert_not_called()
         calls = send.await_args_list
-        self.assertEqual([call.args for call in calls], [("send_msg",)] * len(parts))
+        self.assertEqual([call.args for call in calls], [("send_msg",)])
         self.assertEqual(
             [call.kwargs["message"].extract_plain_text() for call in calls],
-            parts,
+            ["".join(parts)],
         )
         self.assertEqual(
             [call.kwargs["_timeout"] for call in calls],
-            [0.1, 2.0, 2.0, 2.0],
+            [0.1],
         )
 
     async def test_private_replies_can_skip_reactions_and_empty_probes(self) -> None:
@@ -1322,11 +1323,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             side_effect=[
                 ("<ASK_CALLER>在呢，咋啦", [], None),
                 ("<CONTINUE>\n你好呀，我在呢", [], None),
-                ("<CONTINUE>\n我在整理资料助手", [], None),
-                ("<CONTINUE>\n一个能给出处的问答助手", [], None),
-                ("<CONTINUE>\n可以，你想先问谁", [], None),
-                ("<NO_REPLY>", [], None),
-                ("行，我知道了", [], None),
+                ("我在整理资料助手", [], None),
             ]
         )
         optional = AsyncMock()
@@ -1354,21 +1351,14 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             bot.send.assert_awaited_once()
             self.assertTrue(bot.send.await_args.kwargs["at_sender"])
             start = monotonic()
-            with patch.object(agent, "monotonic", return_value=start + 45):
-                for number, text in enumerate(
-                    (
-                        "你好",
-                        "你在做什么，回复这么慢",
-                        "什么项目",
-                        "你去艾特一下其他人",
-                        "大家一会儿几点集合",
-                        "我去给各位发个通知",
-                    ),
-                    start=2,
-                ):
-                    followup = event(number, text)
-                    self.assertTrue(agent._should_answer(followup))
-                    await agent.handle_chat(bot, followup, {})
+            with patch.object(agent, "monotonic", return_value=start + 10):
+                followup = event(2, "你好")
+                self.assertTrue(agent._should_answer(followup))
+                await agent.handle_chat(bot, followup, {})
+                self.assertFalse(agent._should_answer(event(3, "你在做什么")))
+                addressed = event(4, "你在做什么", mention=123)
+                self.assertTrue(agent._should_answer(addressed))
+                await agent.handle_chat(bot, addressed, {})
             other = event(8, "请算 2 加 3", mention=777)
             await agent.close_previous_group_turn(other)
             self.assertFalse(agent._should_answer(other))
@@ -1380,11 +1370,9 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 "在呢，咋啦",
                 "你好呀，我在呢",
                 "我在整理资料助手",
-                "一个能给出处的问答助手",
-                "可以，你想先问谁",
             ],
         )
-        self.assertEqual(answer.await_count, 7)
+        self.assertEqual(answer.await_count, 3)
         first_prompt = answer.await_args_list[1].args[1][-1]["content"]
         self.assertIn("在呢，咋啦", first_prompt)
         self.assertTrue(first_prompt.endswith("你好"))
@@ -1452,6 +1440,29 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 other = event.model_copy(update=change)
                 self.assertFalse(agent._can_continue_group_turn(other))
             clock.return_value = now + 11
+            self.assertFalse(agent._can_continue_group_turn(event))
+
+    async def test_group_continuation_does_not_restart_itself(self) -> None:
+        message = Message("再说一句")
+        event = GroupMessageEvent.model_construct(
+            self_id=123,
+            user_id=555,
+            group_id=20,
+            message_id=10,
+            time=int(time()),
+            message=message,
+            original_message=message,
+        )
+        recent = {(123, 20, 555): agent._RecentGroupReply(monotonic() + 10)}
+        bot = Bot(Mock(), "123")
+        with (
+            patch.object(bot, "call_api", AsyncMock()),
+            patch.object(agent, "_recent_group_replies", recent),
+            patch.object(agent, "_is_directed_group_message", return_value=False),
+            patch.object(agent, "sleeping_for", return_value=None),
+        ):
+            self.assertTrue(agent._can_continue_group_turn(event))
+            await agent._send_reply(bot, event, {}, [message], None)
             self.assertFalse(agent._can_continue_group_turn(event))
 
     async def test_ordinary_mention_must_reply_only_outside_focus(self) -> None:

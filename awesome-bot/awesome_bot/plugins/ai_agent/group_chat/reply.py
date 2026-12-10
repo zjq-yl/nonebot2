@@ -15,8 +15,8 @@ from nonebot.typing import T_State
 from openai.types.chat import ChatCompletionToolUnionParam
 
 _GROUP_ACTIVITY_STATE_KEY = "ai_agent.group_activity"
-_TOPIC_QUIET_SECONDS = 0.8
-_TOPIC_MAX_WAIT_SECONDS = 2.0
+_TOPIC_QUIET_SECONDS = 1.5
+_TOPIC_MAX_WAIT_SECONDS = 3.0
 _TOPIC_MAX_MESSAGES = 8
 _ADDRESSEE_WINDOW_SECONDS = 30
 _GROUP_ADDRESS_CACHE_SIZE = 1024

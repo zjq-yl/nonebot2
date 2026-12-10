@@ -28,8 +28,8 @@ from nonebot.typing import T_State
 from openai import APIError, AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
-from .config import Config
 from .chat_deletion import install_chat_deletion
+from .config import Config
 from .daily_life import install_life_schedule
 from .group_chat.bridge import install_group_bridge
 from .group_chat.opener import install_group_openers
@@ -189,7 +189,7 @@ _SENTENCE_BREAK = re.compile(
 _OPTIONAL_GROUP_REPLY_SECONDS = 8.0
 _GROUP_TOPIC_VISION_SECONDS = 2.0
 _GROUP_INTENT_PAUSE_SECONDS = 4.0
-_GROUP_FOLLOWUP_SECONDS = 120.0
+_GROUP_FOLLOWUP_SECONDS = 45.0
 _GROUP_TURN_CHARACTERS = 240
 _ADMIN_REPLY_TIMEOUT = 8.0
 _ACK_REPLY_TIMEOUT = 4.0
@@ -247,6 +247,15 @@ def _remember_group_recipient(event: GroupMessageEvent, reply: str) -> None:
             _recent_group_replies.pop(key, None)
 
     asyncio.get_running_loop().call_later(_GROUP_FOLLOWUP_SECONDS, expire)
+
+
+def _track_group_reply(event: GroupMessageEvent, text: str) -> None:
+    recipient = (event.self_id, event.group_id, event.user_id)
+    if _can_follow_up(event) and not _is_directed_group_message(event):
+        # One unprompted continuation is enough; another needs an @.
+        _recent_group_replies.pop(recipient, None)
+        return
+    _remember_group_recipient(event, text)
 
 
 @event_preprocessor
@@ -1013,10 +1022,15 @@ async def _reply_messages(
 ) -> list[Message]:
     messages = []
     text, parts, may_merge = _text_reply_parts(text)
+    if deadline is not None:
+        parts = [text]
+        may_merge = False
     if speak and sticker is None:
         # 给群聊发送预留时间，合成服务超时后仍可回文字。
         timeout = None if deadline is None else _remaining(deadline) - 1
         if speech := await synthesize_voice(text, timeout=timeout):
+            if deadline is not None:
+                return [reply_segments(speech, mentions)]
             messages.append(reply_segments(speech, mentions))
     if may_merge and random() < _SINGLE_MESSAGE_CHANCE:
         parts = [text]
@@ -1079,7 +1093,7 @@ async def _send_reply(
             if not delivered:
                 break
             if not sent and isinstance(event, GroupMessageEvent):
-                _remember_group_recipient(event, message.extract_plain_text())
+                _track_group_reply(event, message.extract_plain_text())
             sent = True
             if is_voice:
                 break
