@@ -152,4 +152,5 @@ dmypy.json
 /data/xiaoli-life-checks.sqlite3*
 /data/xiaoli-life-plans.sqlite3*
 /data/xiaoli-chat-appointments.sqlite3*
+/data/xiaoli-sleep-inbox.sqlite3*
 /data/xiaoli-personal-project/

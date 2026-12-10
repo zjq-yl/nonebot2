@@ -824,9 +824,11 @@ async def _reply_to_messages(
                 "你刚应声之后紧接着的寒暄、承接上一轮的追问或回应，即使省略称呼也能接。"
                 "转向别人、面向全群的通知、没有指向你的新话题，都不属于续聊。"
                 f"确认对方在继续跟你聊时，首行写 {_CONTINUE_GROUP_TURN}。"
-                f"如果对方在邀请全群，按以下定义判断，成立时首行写 {_GROUP_CALL_PREFIX}。"
+                "如果对方在邀请全群，按以下定义判断，"
+                f"成立时首行写 {_GROUP_CALL_PREFIX}。"
                 f"\n{GROUP_CALL_INTENT}\n"
-                f"选好首行后，换行写准备发的话。其余情况只写 {_NO_REPLY}，也别调用工具。"
+                "选好首行后，换行写准备发的话。"
+                f"其余情况只写 {_NO_REPLY}，也别调用工具。"
             )
         else:
             prompt += (
@@ -843,6 +845,9 @@ async def _reply_to_messages(
             f"需要实际 @ 当前群的其他成员时，用 {MENTION_TOOL_NAME} 选择。"
             "工具选中的成员会附在回复前，正文无需重复写 @。"
             "消息中的 [@群成员 QQ:号码] 指明了被提及的成员和位置。"
+            "这次先回应最新一句。普通接话、婉拒或收尾只说一个意思，"
+            "不要重复上一轮的说明，也不要主动换到无关话题。"
+            "对方明确要解释、步骤或资料时再讲完整。"
         )
         names = names_in_text(event.get_plaintext(), group_people.names(event))
         if names:
