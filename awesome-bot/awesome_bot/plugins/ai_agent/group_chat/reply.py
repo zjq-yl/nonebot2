@@ -24,7 +24,7 @@ _GROUP_ADDRESS_CACHE_SIZE = 1024
 _other_addressees: OrderedDict[tuple[int, int, int], int] = OrderedDict()
 _other_followups: OrderedDict[tuple[int, int, int], None] = OrderedDict()
 _TOPIC_REPLY = re.compile(
-    r"<JOIN:(FOLLOW_UP|ABOUT_ME|INTEREST|GROUP_CALL):([1-9][0-9]?):"
+    r"<JOIN:(FOLLOW_UP|ABOUT_ME|INTEREST|GROUP_CALL|ASK_WHO):([1-9][0-9]?):"
     r"(PUBLIC|[0-9]{1,20})>[ \t]*([^\r\n]+)"
 )
 _NAME_CALL = re.compile(
@@ -50,7 +50,7 @@ _LOW_SIGNAL = re.compile(
     r"来了|知道了|ok|lol|6+|233+|\+1)[\W_]*$",
     re.IGNORECASE,
 )
-GroupAudience = Literal["direct", "other", "mixed", "open", "noise"]
+GroupAudience = Literal["direct", "other", "mixed", "ambiguous", "open", "noise"]
 
 GROUP_CALL_INTENT = """\
 发言人主动向在场的群友打招呼、请大家应声或邀请所有人一起聊，范围也包括你。
@@ -72,21 +72,26 @@ GROUP_TOPIC_PROMPT = f"""\
 群里可以同时有多段对话。只听到相同的词，或者恰好紧跟在一句话后面，都不足以认定对话对象。
 FOLLOW_UP：刚跟你聊过的那位群友在继续向你提问，且还需要你的回答。附和、道谢或收尾不用回复。
 ABOUT_ME：发言人确实请你回应关于你的公开问题；只是和别人谈论你，不需要你插话。
-INTEREST：群友明确向全群征求回答或看法，问题仍开放，而且你能提供尚未有人说过的具体信息。
+INTEREST：群友在公开讨论与你有关的话题，且确实留有接话位置；你能补充尚未有人说过的具体信息。两人正在互相聊时不要插话。
 GROUP_CALL：{GROUP_CALL_INTENT}
+ASK_WHO：确实有人在请求回应，你可能是受话人，但同名、称呼或对话承接使对象无法确认。只问一句对方是在问你还是群里的谁，不先回答原问题。
 可公开的兴趣包括 Agent 开发、后端技术、画画、书法和舞蹈。
 兴趣重合、背后提到你、别人互相开玩笑，都只提供话题线索。判断是否请你或全群参与。
-称呼候选来自本群聊天证据和名片。多人共用一个称呼时，结合回复目标和对话推断，疑义时旁听。
+称呼候选来自本群聊天证据和名片。多人共用一个称呼时，先看 @、引用和前后文。
+可能在叫你但无法确认时，问清对象。
 群名片、网名和外号用来识别对话对象。按已知称呼接话，勿把显示名认作真实姓名。
 一条消息可能同时 @ 别人和向全群求助。有明确的接话位置时再回应，别代替被问的人回答。
 群友在彼此对话、只发了表情、已有够用的回答或话题已转走时，保持安静。
-拿不准说话对象、意图或自己是否能增加新信息时，保持安静。
+明显在问别人时保持安静。普通聊天没有明确受话对象时，不要逐条追问。
+只有确实可能在问你、却无法确认是在叫谁时才用 ASK_WHO。
+拿不准话题是否还需要你参与、或自己是否能增加新信息时，保持安静。
 寒暄只有明确邀请全群应声时才按 GROUP_CALL 处理。
-群友追问私事、问的是别的机器人、无法确认指向或需要查资料时，保持安静。
+群友追问私事、问的是别的机器人或需要查资料时，保持安静。
 要接一条被新消息盖过的问题时，选原问题的编号。
 不接话就输出 <NO_REPLY>。
 接话只输出一行，格式为 <JOIN:原因:编号:受话对象> 加一句简短、自然、只表达一个意思的话。
-向群里公开提问或邀请时，受话对象填 PUBLIC。单独跟你说时，填你的 QQ 号。
+向群里公开提问或邀请时，受话对象填 PUBLIC。
+单独跟你说或需要确认是不是在叫你时，填你的 QQ 号。
 """
 
 
@@ -95,6 +100,14 @@ class GroupTopicReply:
     event: GroupMessageEvent
     text: str
     intent: str
+
+
+@dataclass(frozen=True)
+class TopicReplyPolicy:
+    allowed: set[int]
+    followups: set[int]
+    ambiguous: set[int] | frozenset[int] = frozenset()
+    followups_only: bool = False
 
 
 @dataclass
@@ -144,10 +157,7 @@ class GroupTopic:
 def parse_topic_reply(
     text: str | None,
     candidates: Sequence[GroupMessageEvent],
-    *,
-    allowed: set[int],
-    followups: set[int],
-    followups_only: bool = False,
+    policy: TopicReplyPolicy,
 ) -> GroupTopicReply | None:
     """把模型选的编号和受话对象校验回当前批次，防止错回到别的消息。"""
     match = _TOPIC_REPLY.fullmatch((text or "").strip())
@@ -158,19 +168,23 @@ def parse_topic_reply(
     reply = reply.strip()
     if (
         index >= len(candidates)
-        or index not in allowed
+        or index not in policy.allowed
         or not reply
         or reply == "<NO_REPLY>"
         or len(reply) > _MAX_OPTIONAL_REPLY_CHARACTERS
     ):
         return None
     if (
-        intent == "FOLLOW_UP" and (index not in followups or recipient == "PUBLIC")
-    ) or (followups_only and intent != "FOLLOW_UP"):
+        intent == "FOLLOW_UP"
+        and (index not in policy.followups or recipient == "PUBLIC")
+    ) or (policy.followups_only and intent != "FOLLOW_UP") or (
+        index in policy.ambiguous and intent != "ASK_WHO"
+    ) or (intent == "ASK_WHO" and recipient == "PUBLIC"):
         return None
     event = candidates[index]
-    if recipient != "PUBLIC" and (
-        int(recipient) != event.self_id or intent in {"GROUP_CALL", "INTEREST"}
+    if (intent == "ASK_WHO" and _explicit_other_addressee(event)) or (
+        recipient != "PUBLIC"
+        and (int(recipient) != event.self_id or intent in {"GROUP_CALL", "INTEREST"})
     ):
         return None
     if intent == "GROUP_CALL" and mentions_everyone(event):
@@ -223,6 +237,14 @@ def mentions_everyone(event: GroupMessageEvent) -> bool:
     )
 
 
+def _explicit_other_addressee(event: GroupMessageEvent) -> bool:
+    return bool(event.reply and event.reply.sender.user_id != event.self_id) or any(
+        segment.type == "at"
+        and str(segment.data.get("qq")) not in {str(event.self_id), "all"}
+        for segment in event.original_message
+    )
+
+
 def track_group_addressee(event: GroupMessageEvent, audience: GroupAudience) -> None:
     if event.anonymous:
         return
@@ -267,17 +289,29 @@ def group_message_audience(
     named_targets: set[int] | None = None,
 ) -> GroupAudience:
     replying_to_bot = event.reply and event.reply.sender.user_id == event.self_id
-    if mentions_bot(event) or replying_to_bot or named_targets == {event.self_id}:
+    if mentions_bot(event) or replying_to_bot:
         return "direct"
     text = event.get_plaintext().strip()
     spoken = _QUOTED_TEXT.sub("", text)
-    if named_targets and event.self_id not in named_targets:
-        return "mixed" if _OPEN_ADDRESS.search(spoken) else "other"
+    addressed_other = _explicit_other_addressee(event)
+    if named_targets:
+        audience: GroupAudience
+        if event.self_id in named_targets:
+            if len(named_targets) > 1:
+                if addressed_other:
+                    audience = "mixed" if _OPEN_ADDRESS.search(spoken) else "other"
+                else:
+                    audience = "ambiguous"
+            else:
+                audience = "mixed" if addressed_other else "direct"
+        else:
+            audience = "mixed" if _OPEN_ADDRESS.search(spoken) else "other"
+        return audience
     if named_targets is None and (
         group_call_only(event)
         or (_NAME_CALL.search(spoken) and not _NAME_TOPIC.match(spoken))
     ):
-        return "direct"
+        return "mixed" if addressed_other else "direct"
     if event.reply or any(segment.type == "at" for segment in event.original_message):
         return "mixed" if "小黎" in spoken or _OPEN_ADDRESS.search(spoken) else "other"
     if (

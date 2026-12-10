@@ -47,6 +47,7 @@ from .group_chat.reply import (
     GroupAudience,
     GroupTopic,
     GroupTopicReply,
+    TopicReplyPolicy,
     group_call_only,
     group_message_audience,
     group_message_text,
@@ -1120,13 +1121,16 @@ async def _choose_group_topic_reply(
         for index, event in enumerate(batch)
         if audiences[index] in {"open", "mixed"} and _can_follow_up(event)
     }
+    ambiguous = {
+        index for index, audience in enumerate(audiences) if audience == "ambiguous"
+    }
     allowed = (
         followups
         if followups_only
         else {
             index
             for index, audience in enumerate(audiences)
-            if audience in {"open", "mixed"}
+            if audience in {"open", "mixed", "ambiguous"}
         }
     )
     if not allowed:
@@ -1174,6 +1178,7 @@ async def _choose_group_topic_reply(
                 "可选目标": index in allowed,
                 "小黎刚回复过此人": index in followups,
                 "也在对别人说": audiences[index] in {"mixed", "other"},
+                "称呼可能指向多人": index in ambiguous,
                 "本群称呼候选QQ": {
                     name: sorted(people) for name, people in aliases.items()
                 },
@@ -1209,9 +1214,7 @@ async def _choose_group_topic_reply(
     selected = parse_topic_reply(
         reply,
         batch,
-        allowed=allowed,
-        followups=followups,
-        followups_only=followups_only,
+        TopicReplyPolicy(allowed, followups, ambiguous, followups_only),
     )
     logger.debug(
         "群聊意图判断 群={} 最新消息={} 结果={}",
@@ -1332,7 +1335,7 @@ async def _handle_group_topic(
     if topic := _group_topics.get(key):
         topic.add(event)
         return
-    if _group_audience(event) not in {"open", "mixed"}:
+    if _group_audience(event) not in {"open", "mixed", "ambiguous"}:
         return
     # 风险较低的续问保留入口。其他话题在忙群中合批限频。
     followups_only = key in _group_topic_cooldowns or key in _group_intent_cooldowns

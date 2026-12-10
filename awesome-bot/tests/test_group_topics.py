@@ -57,8 +57,7 @@ class TopicReplyTests(TestCase):
             group_reply.parse_topic_reply(
                 "<JOIN:INTEREST:2:PUBLIC> 这题我遇到过。",
                 candidates,
-                allowed={1},
-                followups=set(),
+                group_reply.TopicReplyPolicy({1}, set()),
             ),
             group_reply.GroupTopicReply(second, "这题我遇到过。", "INTEREST"),
         )
@@ -79,8 +78,7 @@ class TopicReplyTests(TestCase):
                     group_reply.parse_topic_reply(
                         text,
                         candidates,
-                        allowed={1},
-                        followups=set(),
+                        group_reply.TopicReplyPolicy({1}, set()),
                     )
                 )
 
@@ -90,9 +88,7 @@ class TopicReplyTests(TestCase):
             group_reply.parse_topic_reply(
                 "<JOIN:FOLLOW_UP:1:123> 第二种可以先看引用。",
                 [event],
-                allowed={0},
-                followups={0},
-                followups_only=True,
+                group_reply.TopicReplyPolicy({0}, {0}, followups_only=True),
             ),
             group_reply.GroupTopicReply(event, "第二种可以先看引用。", "FOLLOW_UP"),
         )
@@ -100,9 +96,7 @@ class TopicReplyTests(TestCase):
             group_reply.parse_topic_reply(
                 "<JOIN:ABOUT_ME:1:PUBLIC> 这是我的资料助手。",
                 [event],
-                allowed={0},
-                followups={0},
-                followups_only=True,
+                group_reply.TopicReplyPolicy({0}, {0}, followups_only=True),
             )
         )
 
@@ -116,15 +110,16 @@ class TopicReplyTests(TestCase):
         )
         reply = "<JOIN:GROUP_CALL:1:PUBLIC>我在呢"
         self.assertEqual(
-            group_reply.parse_topic_reply(reply, [call], allowed={0}, followups=set()),
+            group_reply.parse_topic_reply(
+                reply, [call], group_reply.TopicReplyPolicy({0}, set())
+            ),
             group_reply.GroupTopicReply(call, "我在呢", "GROUP_CALL"),
         )
         self.assertIsNone(
             group_reply.parse_topic_reply(
                 reply,
                 [broadcast],
-                allowed={0},
-                followups=set(),
+                group_reply.TopicReplyPolicy({0}, set()),
             )
         )
 
@@ -136,16 +131,51 @@ class TopicReplyTests(TestCase):
             group_reply.parse_topic_reply(
                 f"<JOIN:INTEREST:1:PUBLIC> {short}",
                 [event],
-                allowed={0},
-                followups=set(),
+                group_reply.TopicReplyPolicy({0}, set()),
             )
         )
         self.assertIsNone(
             group_reply.parse_topic_reply(
                 f"<JOIN:INTEREST:1:PUBLIC> {long}",
                 [event],
-                allowed={0},
-                followups=set(),
+                group_reply.TopicReplyPolicy({0}, set()),
+            )
+        )
+
+    def test_ambiguous_addressee_can_only_receive_a_clarifying_question(self) -> None:
+        event = GroupMessageEvent.model_construct(
+            self_id=123, message_id=10, original_message=Message()
+        )
+        question = "<JOIN:ASK_WHO:1:123>你是在问我，还是在问另一位同名的群友？"
+        self.assertIsNotNone(
+            group_reply.parse_topic_reply(
+                question,
+                [event],
+                group_reply.TopicReplyPolicy({0}, set(), {0}),
+            )
+        )
+        for reply in (
+            "<JOIN:ABOUT_ME:1:123>我来回答",
+            "<JOIN:ASK_WHO:1:PUBLIC>你在问谁？",
+        ):
+            with self.subTest(reply=reply):
+                self.assertIsNone(
+                    group_reply.parse_topic_reply(
+                        reply,
+                        [event],
+                        group_reply.TopicReplyPolicy({0}, set(), {0}),
+                    )
+                )
+        directed_elsewhere = event.model_copy(
+            update={
+                "original_message": MessageSegment.at(456) + Message("小黎你怎么看")
+            }
+        )
+        self.assertIsNone(
+            group_reply.parse_topic_reply(
+                question,
+                [directed_elsewhere],
+                group_reply.TopicReplyPolicy({0}, set(), {0}),
             )
         )
 
@@ -162,8 +192,9 @@ class AudienceTests(TestCase):
             ("好，那你改完再叫我", None, 555, "other"),
             ("让小黎也帮我们看看日志吧", 555, None, "mixed"),
             ("我贴张图，大家怎么看", 555, None, "mixed"),
-            ("小黎，这个日志你能看下吗", 555, None, "direct"),
+            ("小黎，这个日志你能看下吗", 555, None, "mixed"),
             ("小黎说的那种缓存还挺好用", None, None, "open"),
+            ("小黎你看看", 555, None, "mixed"),
             ("阿明复述了一句：『小黎，你来一下』", None, None, "open"),
             ("那第二种呢", None, None, "open"),
             ("哈哈哈😂", None, None, "noise"),
