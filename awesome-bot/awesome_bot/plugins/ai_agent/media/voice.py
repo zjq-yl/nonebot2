@@ -4,7 +4,7 @@ import asyncio
 import json
 import re
 from base64 import b64decode
-from typing import Literal
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 import httpx
@@ -107,9 +107,9 @@ async def _read_record(bot: Bot, segment: MessageSegment) -> bytes | None:
     if any(char in file_id for char in (":", "\\")) or file_id.startswith("/"):
         return None
     file_size = segment.data.get("file_size")
-    if str(file_size).isdecimal() and int(file_size) > _MAX_AUDIO_BYTES:
+    if str(file_size).isdecimal() and int(str(file_size)) > _MAX_AUDIO_BYTES:
         return None
-    result = await bot.get_record(
+    result = await cast("Any", bot.get_record)(
         file=file_id,
         out_format="mp3",
         _timeout=config.voice_timeout_seconds,

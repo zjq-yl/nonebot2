@@ -8,10 +8,14 @@ from hashlib import sha256
 from io import BytesIO
 from itertools import islice
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 import av
 import httpx
+from av.container.input import InputContainer
+from av.error import FFmpegError
+from av.video.stream import VideoStream
 from nonebot import get_plugin_config, logger
 from nonebot.adapters.onebot.v11 import Bot, MessageSegment
 from nonebot.adapters.onebot.v11.exception import OneBotV11AdapterException
@@ -25,6 +29,9 @@ from .stickers import (
     native_face_id,
     remember_sticker_description,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
 
 _MAX_BYTES = 8 * 1024 * 1024
 _MAX_VIDEO_BYTES = 24 * 1024 * 1024
@@ -179,7 +186,7 @@ async def _napcat_media(
     if not isinstance(identifier, str) or not _FILE_ID.fullmatch(identifier):
         return None
     get_media = bot.get_file if is_video else bot.get_image
-    result = await get_media(
+    result = await cast("Callable[..., Awaitable[Any]]", get_media)(
         file=identifier,
         _timeout=config.sticker_vision_timeout_seconds,
     )
@@ -226,8 +233,8 @@ def _image_urls(data: bytes) -> list[str]:
 
 
 def _video_frame_at(
-    container: av.container.InputContainer,
-    stream: av.video.stream.VideoStream,
+    container: InputContainer,
+    stream: VideoStream,
     position: int,
 ) -> av.VideoFrame | None:
     container.seek(position, stream=stream)
@@ -240,7 +247,7 @@ def _video_frame_at(
 
 def _video_urls(data: bytes) -> list[str]:
     format_name = "matroska" if data.startswith(b"\x1a\x45\xdf\xa3") else "mov"
-    with av.open(BytesIO(data), format=format_name) as container:
+    with av.open(BytesIO(data), mode="r", format=format_name) as container:
         stream = next(iter(container.streams.video), None)
         if stream is None or stream.width * stream.height > _MAX_PIXELS:
             return []
@@ -290,7 +297,8 @@ async def _describe(
         timeout=config.sticker_vision_timeout_seconds,
         max_retries=0,
     ) as client:
-        response = await client.chat.completions.create(
+        # OpenAI accepts either token-limit key; the selected keyword is dynamic.
+        response = await cast("Any", client.chat.completions.create)(
             model=model,
             messages=[
                 {
@@ -359,7 +367,7 @@ async def describe_sticker(
         EOFError,
         asyncio.TimeoutError,
         Image.DecompressionBombError,
-        av.FFmpegError,
+        FFmpegError,
     ) as exc:
         logger.debug("表情图片识别未完成 ({})", type(exc).__name__)
         return None

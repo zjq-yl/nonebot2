@@ -6,7 +6,7 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from weakref import WeakValueDictionary
 
 from nonebot import (
@@ -24,6 +24,9 @@ from nonebot.adapters.onebot.v11 import (
 )
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict
+
+if TYPE_CHECKING:
+    from openai.types.chat import ChatCompletionMessageParam
 
 from ..config import Config  # noqa: TID252
 from ..minimax import reasoning_options  # noqa: TID252
@@ -165,7 +168,7 @@ async def _sync_index(
 
 
 async def _extract(sources: list[dict], existing: list[dict]) -> Extraction:
-    messages = [
+    messages: list[ChatCompletionMessageParam] = [
         {
             "role": "system",
             "content": f"{SYSTEM_SECURITY_BOUNDARY}\n\n{_EXTRACTION_PROMPT}",

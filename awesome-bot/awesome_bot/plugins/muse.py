@@ -63,7 +63,10 @@ async def handle(bot: Bot, event: MessageEvent, args: Message = CommandArg()):
                     f"/v1/jobs/{job_id}", params={"conversation_id": conversation}
                 )
             else:
-                payload = {"conversation_id": conversation, "request_id": request_id}
+                payload: dict[str, str | bool] = {
+                    "conversation_id": conversation,
+                    "request_id": request_id,
+                }
                 if text == "resume":
                     endpoint = "/v1/resume"
                 else:

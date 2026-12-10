@@ -201,3 +201,9 @@ Muse 完成人物事件 v1 接口与旧经历迁移后，可同时设置 `MUSE_A
 ## Documentation
 
 See [Docs](https://nonebot.dev/)
+
+## 开发验证
+
+在 `awesome-bot` 目录运行 `.venv\Scripts\python.exe -m unittest discover -s tests -q`、`.venv\Scripts\pyright.exe --pythonpath .venv\Scripts\python.exe`，以及 `.venv\Scripts\ruff.exe check awesome_bot/plugins/ai_agent tests --select I,TID252,F,RUF100`。Pyright 检查生产代码；测试使用动态临时包和 Mock，由单元测试执行验证。项目最低支持 Python 3.11，因为回复路径使用 `asyncio.timeout`。
+
+检查插件加载时，先按 `bot.py` 设置 `MEME_HOME`，再初始化 NoneBot、注册 OneBot 适配器并执行 `nonebot.load_from_toml("pyproject.toml")`；确认 `nonebot.get_plugin("ai_agent")` 返回插件。单独调用 `load_plugin("awesome_bot.plugins.ai_agent")` 会跳过配置中的 `db_storage` 加载顺序，不能代表正常启动。
