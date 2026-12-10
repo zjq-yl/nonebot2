@@ -12,7 +12,7 @@ from typing import Literal
 
 import httpx
 from nonebot import get_bots, logger, on_command, require
-from nonebot.adapters.onebot.v11 import Message, PrivateMessageEvent
+from nonebot.adapters.onebot.v11 import Message, MessageEvent
 from nonebot.params import CommandArg
 from openai import APIError, AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
@@ -393,10 +393,13 @@ def _current_phase(now: datetime, *, workday: bool) -> _LifePhase | None:
 
 
 def _install_reading_command(client: AsyncOpenAI, model: str) -> None:
-    reading = on_command("读书", rule=is_admin_private, priority=8, block=True)
+    reading = on_command("读书", priority=8, block=True)
 
     @reading.handle()
-    async def read(event: PrivateMessageEvent, args: Message = CommandArg()) -> None:
+    async def read(event: MessageEvent, args: Message = CommandArg()) -> None:
+        if not is_admin_private(event):
+            await reading.finish("这个命令仅供管理员在好友私聊使用。")
+            return
         title, _, author = args.extract_plain_text().partition("|")
         try:
             book = ReadingPlan(book_title=title.strip().strip("《》"), author=author)

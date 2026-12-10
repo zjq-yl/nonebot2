@@ -727,7 +727,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "client", Mock()),
             patch.object(agent, "_group_topics", {}),
             patch.object(agent, "_group_topic_cooldowns", {key}),
-            patch.object(agent, "_group_intent_cooldowns", set()),
             patch.object(
                 agent,
                 "_recent_group_replies",
@@ -772,6 +771,35 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 )
         run.assert_not_awaited()
         self.assertEqual(topics, {})
+
+    async def test_silent_group_decision_does_not_block_the_next_topic(self) -> None:
+        message = Message("大家怎么安排今天的活动？")
+        event = GroupMessageEvent.model_construct(
+            self_id=123,
+            group_id=20,
+            user_id=555,
+            message_id=10,
+            time=int(time()),
+            message=message,
+            original_message=message,
+        )
+        run = AsyncMock()
+        key = "123:group:20"
+        with (
+            patch.object(agent, "client", Mock()),
+            patch.object(agent, "_group_topics", {}),
+            patch.object(agent, "_group_topic_cooldowns", set()),
+            patch.object(agent, "_run_group_topic", run),
+        ):
+            await agent._handle_group_topic(Mock(), event, {}, key)
+            await agent._handle_group_topic(
+                Mock(), event.model_copy(update={"message_id": 11}), {}, key
+            )
+        self.assertEqual(run.await_count, 2)
+        self.assertFalse(run.await_args.args[3].followups_only)
+        self.assertEqual(
+            run.await_args.args[4], agent.config.group_optional_reply_timeout_seconds
+        )
 
     def test_short_reply_parts_respect_one_line_and_numbered_steps(self) -> None:
         for text in (
@@ -1272,7 +1300,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         with (
             patch.object(agent, "client", Mock()),
             patch.object(agent, "_collect_messages", AsyncMock()) as collect,
-            patch.object(agent, "learn_from_admin", AsyncMock()),
             patch.object(agent, "_reply_to_messages", generate),
             patch.object(
                 agent,

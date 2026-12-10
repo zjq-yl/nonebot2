@@ -114,7 +114,7 @@ from .memory.persona_memory import (
 from .memory.persona_memory import config as persona_config
 from .memory.tools import TOOLS, search_memory
 from .minimax import reasoning_options
-from .personality import learn_from_admin, load_personality
+from .personality import load_personality
 from .planning_agent import PLAN_TOOL, PLAN_TOOL_NAME, plan_task
 from .poke import install_poke_handlers
 from .prompts import beijing_datetime, build_system_prompt, chat_privacy_context
@@ -161,7 +161,6 @@ install_chat_deletion(_conversation_locks)
 _group_requests: dict[str, int] = {}
 _group_topics: dict[str, GroupTopic] = {}
 _group_topic_cooldowns: set[str] = set()
-_group_intent_cooldowns: set[str] = set()
 _recent_group_replies: dict[tuple[int, int, int], _RecentGroupReply] = {}
 _QUIET_WINDOW = 0.8
 _NO_REPLY = "<NO_REPLY>"
@@ -205,10 +204,8 @@ _INLINE_QUOTE = re.compile(
 _SENTENCE_BREAK = re.compile(
     r"\r?\n+|(?<=[。！？!?])(?=[ \t]*[\w\x00])|(?<=\.)(?=[ \t]*[\u3400-\u9fff])",
 )
-_OPTIONAL_GROUP_REPLY_SECONDS = 8.0
 _GROUP_TOPIC_VISION_SECONDS = 2.0
 _GROUP_TOPIC_REVIEW_TOKENS = 16
-_GROUP_INTENT_PAUSE_SECONDS = 20.0
 _GROUP_FOLLOWUP_SECONDS = 45.0
 _GROUP_TURN_CHARACTERS = 240
 _ADMIN_REPLY_TIMEOUT = 8.0
@@ -1446,7 +1443,7 @@ async def _run_group_topic(
                     key,
                 )
     except asyncio.TimeoutError:
-        logger.debug("群聊话题已超过主动接话时限")
+        logger.info("群聊 {} 的主动接话超过时限", batch[-1].group_id)
     except (APIError, ActionFailed, ValueError) as exc:
         logger.warning("群聊话题未能完成主动接话 ({})", type(exc).__name__)
 
@@ -1459,7 +1456,7 @@ async def _handle_group_topic(
 ) -> None:
     if client is None or _group_requests.get(key):
         return
-    budget = min(config.group_reply_timeout_seconds, _OPTIONAL_GROUP_REPLY_SECONDS)
+    budget = config.group_optional_reply_timeout_seconds
     if not _remaining(_group_deadline(event, budget)):
         return
     if topic := _group_topics.get(key):
@@ -1468,7 +1465,7 @@ async def _handle_group_topic(
     if _group_audience(event) not in {"open", "mixed", "ambiguous"}:
         return
     # 风险较低的续问保留入口。其他话题在忙群中合批限频。
-    followups_only = key in _group_topic_cooldowns or key in _group_intent_cooldowns
+    followups_only = key in _group_topic_cooldowns
     if followups_only and not _can_follow_up(event):
         return
     topic = GroupTopic(followups_only=followups_only)
@@ -1482,13 +1479,6 @@ async def _handle_group_topic(
             raise
     finally:
         del _group_topics[key]
-        if not followups_only:
-            _group_intent_cooldowns.add(key)
-            asyncio.get_running_loop().call_later(
-                _GROUP_INTENT_PAUSE_SECONDS,
-                _group_intent_cooldowns.discard,
-                key,
-            )
 
 
 def _choose_reply_mode(
@@ -1651,7 +1641,6 @@ async def handle_chat(bot: Bot, event: MessageEvent, state: T_State) -> None:
         )
         if batch is not None:
             queue_private_messages(batch)
-            await learn_from_admin(batch)
             await _reply_directly(bot, batch, state, key)
             await chat.finish()
         return

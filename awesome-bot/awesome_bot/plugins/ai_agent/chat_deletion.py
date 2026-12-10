@@ -109,9 +109,7 @@ async def delete_chat(
 
 
 def install_chat_deletion(locks: MutableMapping[str, asyncio.Lock]) -> None:
-    command = on_command(
-        "delect", aliases={"delete"}, rule=is_admin_private, priority=7, block=True
-    )
+    command = on_command("delect", aliases={"delete"}, priority=7, block=True)
 
     @command.handle()
     async def handle(event: MessageEvent, args: Message = CommandArg()) -> None:

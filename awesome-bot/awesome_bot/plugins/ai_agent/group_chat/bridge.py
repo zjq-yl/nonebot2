@@ -243,6 +243,7 @@ async def _finish_command(
 ) -> None:
     if not is_admin_private(event):
         await matcher.finish("这个指令在管理员好友私聊里使用")
+        return
     try:
         result = await action(bot, event, args)
     except GroupBridgeError as exc:
@@ -260,8 +261,8 @@ def install_group_bridge(
 ) -> None:
     bridge = GroupBridge(settings, client, reply_slot)
     nudge = on_message(rule=_is_group_nudge, priority=8, block=True)
-    read = on_command("群聊", rule=is_admin_private, priority=8, block=True)
-    reply = on_command("群回复", rule=is_admin_private, priority=8, block=True)
+    read = on_command("群聊", priority=8, block=True)
+    reply = on_command("群回复", priority=8, block=True)
 
     @nudge.handle()
     async def handle_nudge(matcher: Matcher, bot: Bot, event: MessageEvent) -> None:
