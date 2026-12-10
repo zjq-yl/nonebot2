@@ -1,12 +1,17 @@
 """维护聊天原文的向量副本，查询时只在调用方提供的近期窗口内排序。"""
 
+import hashlib
+
 from ..schemas import ConversationScope
 from .connection import run
-from .embeddings import encode
+from .embeddings import encode, split_text
 
 
 def _record_id(scope: ConversationScope, message_record_id: int) -> str:
-    return f"message:{scope.self_id}:{scope.message_type}:{scope.conversation_id}:{message_record_id}"
+    return (
+        f"message:{scope.self_id}:{scope.message_type}:"
+        f"{scope.conversation_id}:{message_record_id}"
+    )
 
 
 async def upsert_message(
@@ -21,30 +26,45 @@ async def upsert_message(
     if not content:
         return False
 
-    # 同一条消息始终使用相同的索引 ID
     identifier = _record_id(scope, message_record_id)
 
     def write(collection):
-        # BGE 将文字转换成向量
-        vectors = encode([content])
-
-        # 保存向量、文字副本和来源信息
+        chunks = split_text(content)
+        vectors = encode(chunks)
+        identifiers = [
+            identifier if index == 0 else f"{identifier}:chunk:{index}"
+            for index in range(len(chunks))
+        ]
+        metadata = {
+            "record_type": "message",
+            "self_id": scope.self_id,
+            "message_type": scope.message_type,
+            "conversation_id": str(scope.conversation_id),
+            "message_record_id": str(message_record_id),
+            "user_id": str(user_id),
+            "time": time,
+            "content_hash": hashlib.sha256(content.encode()).hexdigest(),
+        }
+        previous = collection.get(
+            where={
+                "$and": [
+                    {"record_type": "message"},
+                    {"self_id": scope.self_id},
+                    {"message_type": scope.message_type},
+                    {"conversation_id": str(scope.conversation_id)},
+                    {"message_record_id": str(message_record_id)},
+                ]
+            },
+            include=[],
+        )["ids"]
         collection.upsert(
-            ids=[identifier],
-            documents=[content],
+            ids=identifiers,
+            documents=chunks,
             embeddings=vectors,
-            metadatas=[
-                {
-                    "record_type": "message",
-                    "self_id": scope.self_id,
-                    "message_type": scope.message_type,
-                    "conversation_id": str(scope.conversation_id),
-                    "message_record_id": str(message_record_id),
-                    "user_id": str(user_id),
-                    "time": time,
-                }
-            ],
+            metadatas=[metadata] * len(chunks),
         )
+        if stale := set(previous) - set(identifiers):
+            collection.delete(ids=list(stale))
 
     await run(write)
     return True
@@ -64,12 +84,28 @@ async def search_messages(
         raise ValueError("召回数量必须是 1 到 100 的整数")
     if not message_record_ids:
         return {"ids": [[]], "documents": [[]], "metadatas": [[]], "distances": [[]]}
-    # 先用 MySQL 选出的记录 ID 限定候选，避免全量召回再过滤导致结果不足。
-    vector_ids = [_record_id(scope, record) for record in message_record_ids]
-
     def search(collection):
-        count = collection.count()
-        if count == 0:
+        scope_filter = [
+            {"record_type": "message"},
+            {"self_id": scope.self_id},
+            {"message_type": scope.message_type},
+            {"conversation_id": str(scope.conversation_id)},
+        ]
+        # MySQL 决定可见窗口；再找出这些消息对应的全部片段 ID。
+        vector_ids = collection.get(
+            where={
+                "$and": [
+                    *scope_filter,
+                    {
+                        "message_record_id": {
+                            "$in": [str(i) for i in message_record_ids]
+                        }
+                    },
+                ]
+            },
+            include=[],
+        )["ids"]
+        if not vector_ids:
             return {
                 "ids": [[]],
                 "documents": [[]],
@@ -77,21 +113,30 @@ async def search_messages(
                 "distances": [[]],
             }
         vectors = encode([query], query=True)
-        results = collection.query(
-            query_embeddings=vectors,
-            ids=vector_ids,
-            n_results=min(top_k, count, len(vector_ids)),
-            where={
-                "$and": [
-                    {"record_type": "message"},
-                    {"self_id": scope.self_id},
-                    {"message_type": scope.message_type},
-                    {"conversation_id": str(scope.conversation_id)},
-                ]
-            },
-            include=["documents", "metadatas", "distances"],
-        )
-
-        return results
+        size = min(len(vector_ids), max(top_k * 2, top_k))
+        while True:
+            results = collection.query(
+                query_embeddings=vectors,
+                ids=vector_ids,
+                n_results=size,
+                where={"$and": scope_filter},
+                include=["documents", "metadatas", "distances"],
+            )
+            metadatas = results["metadatas"][0]
+            seen = set()
+            selected = []
+            for index, metadata in enumerate(metadatas):
+                record_id = metadata.get("message_record_id") if metadata else None
+                if record_id is not None and record_id not in seen:
+                    seen.add(record_id)
+                    selected.append(index)
+                    if len(selected) == top_k:
+                        break
+            if len(selected) >= top_k or size == len(vector_ids):
+                return {
+                    field: [[results[field][0][index] for index in selected]]
+                    for field in ("ids", "documents", "metadatas", "distances")
+                }
+            size = min(len(vector_ids), size * 2)
 
     return await run(search)

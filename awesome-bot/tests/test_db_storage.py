@@ -36,6 +36,7 @@ with (
     schemas = importlib.import_module(f"{PACKAGE}.schemas")
     chroma = importlib.import_module(f"{PACKAGE}.chroma.connection")
     vectors = importlib.import_module(f"{PACKAGE}.chroma.memories")
+    chat_vectors = importlib.import_module(f"{PACKAGE}.chroma.messages")
     embeddings = importlib.import_module(f"{PACKAGE}.chroma.embeddings")
     mysql = types.ModuleType(f"{PACKAGE}.mysql.connection")
     mysql.mysql_pool = types.SimpleNamespace(fetch_one=AsyncMock())
@@ -55,7 +56,7 @@ def fake_encode(texts, *, query=False):
 
 class StorageTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         config.chroma_path = Path(self.temp.name)
         chroma._client = chroma._collection = None
         chroma._lock = asyncio.Lock()
@@ -143,6 +144,47 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
             "UTC_TIMESTAMP",
         ):
             self.assertIn(clause, call["query"])
+
+    async def test_long_chat_message_recalls_tail_and_cleans_old_chunks(self) -> None:
+        current = scope()
+        content = "开头的安排|结尾提到喝茶"
+        row = {
+            "id": 1,
+            "message_id": 10,
+            "user_id": "222",
+            "text_content": content,
+            "time": 1,
+            "direction": "incoming",
+        }
+        with (
+            patch.object(
+                chat_vectors, "split_text", side_effect=lambda text: text.split("|")
+            ),
+            patch.object(chat_vectors, "encode", side_effect=fake_encode),
+            patch.object(api, "get_recent_message_ids", AsyncMock(return_value=[1])),
+            patch.object(api, "get_message_by_id_mysql", AsyncMock(return_value=row)),
+        ):
+            await chat_vectors.upsert_message(current, 1, content, "222", 1)
+            result = await api.search_chat_messages(current, "茶", top_k=1)
+            self.assertEqual([item["content"] for item in result], [content])
+            self.assertEqual(result[0]["vector_id"], "message:111:private:1:1:chunk:1")
+
+            await chat_vectors.upsert_message(current, 2, "也喜欢喝茶", "333", 2)
+            ranked = await chat_vectors.search_messages(
+                current, "茶", top_k=2, message_record_ids=[1, 2]
+            )
+            self.assertEqual(
+                {item["message_record_id"] for item in ranked["metadatas"][0]},
+                {"1", "2"},
+            )
+
+            row["text_content"] = "更新后的短消息"
+            self.assertEqual(await api.search_chat_messages(current, "茶", top_k=1), [])
+            await chat_vectors.upsert_message(current, 1, row["text_content"], "222", 2)
+            ids = await chroma.run(lambda collection: collection.get(include=[])["ids"])
+            self.assertEqual(
+                set(ids), {"message:111:private:1:1", "message:111:private:1:2"}
+            )
 
 
 if __name__ == "__main__":

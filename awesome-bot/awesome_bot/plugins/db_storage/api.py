@@ -4,6 +4,7 @@ scope 必须由当前事件的机器人和已验证会话生成，不接收模�
 索引写入从 MySQL 读取正文；检索结果再次回查 MySQL 的归属和有效状态。
 """
 
+import hashlib
 from uuid import uuid4
 
 from nonebot import get_plugin_config, logger
@@ -172,8 +173,15 @@ async def search_chat_messages(
                 message_record_id,
             )
             continue
-        if row["text_content"].strip() != document:
-            # 正文已经变更的索引不能继续当作有效检索命中。
+        current_content = row["text_content"].strip()
+        content_hash = metadata.get("content_hash")
+        unchanged = (
+            hashlib.sha256(current_content.encode()).hexdigest() == content_hash
+            if content_hash is not None
+            else current_content == document
+        )
+        if not unchanged:
+            # 新片段以整条原文的哈希校验；旧索引继续比较完整原文。
             logger.debug(
                 "[RAG:{}] 过滤记录 id={}：向量中的正文与 MySQL 不一致",
                 trace_id,
