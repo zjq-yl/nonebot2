@@ -123,6 +123,5 @@ class GroupOpenerTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.opener._windows, {})
         self.bot.send_group_msg.assert_awaited_once_with(
             group_id=20,
-            message=MessageSegment.text("新的接话"),
-            _timeout=8,
+            message=Message(MessageSegment.text("新的接话")),
         )

@@ -1,5 +1,7 @@
 """Recognize group members by QQ names and names grounded in conversation."""
 
+# ruff: noqa: TID252 -- Keep imports within isolated plugin test packages.
+
 import asyncio
 import json
 import re
@@ -350,7 +352,9 @@ class GroupPeople:
         finally:
             directory.ready.set()
         try:
-            members = await bot.get_group_member_list(group_id=key[1], _timeout=3)
+            members = await asyncio.wait_for(
+                bot.get_group_member_list(group_id=key[1]), timeout=3
+            )
         except (OneBotV11AdapterException, asyncio.TimeoutError) as error:
             logger.debug("无法更新群成员名片 ({})", type(error).__name__)
             return
@@ -443,7 +447,10 @@ class GroupPeople:
                 max_tokens=320,
                 extra_body=reasoning_options(self.model),
                 messages=[
-                    {"role": "system", "content": f"{SYSTEM_SECURITY_BOUNDARY}\n\n{_EXTRACT_PROMPT}"},
+                    {
+                        "role": "system",
+                        "content": f"{SYSTEM_SECURITY_BOUNDARY}\n\n{_EXTRACT_PROMPT}",
+                    },
                     {
                         "role": "user",
                         "content": json.dumps(payload, ensure_ascii=False),

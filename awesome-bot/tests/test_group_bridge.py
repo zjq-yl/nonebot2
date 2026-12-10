@@ -117,7 +117,6 @@ class GroupBridgeTests(IsolatedAsyncioTestCase):
         self.bot.send_group_msg.assert_awaited_once_with(
             group_id=70001,
             message=Message(MessageSegment.reply(87) + MessageSegment.text("群里回复")),
-            _timeout=5,
         )
 
     async def test_private_answer_reads_both_scopes_only_after_membership(self) -> None:

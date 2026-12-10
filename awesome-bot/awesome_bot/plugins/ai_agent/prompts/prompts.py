@@ -6,7 +6,8 @@
 
 from datetime import date, datetime, timedelta, timezone
 
-from ..work_schedule import ROLE_OCCUPATION, work_status
+# Keep imports within the loaded plugin package, including isolated test packages.
+from ..work_schedule import ROLE_OCCUPATION, work_status  # noqa: TID252
 
 # 时间与角色基础数据；完整生日只用于计算年龄，不进入生成的提示词。
 _BIRTH_DATE = date(2004, 3, 9)
@@ -154,7 +155,8 @@ _CHAT_PROMPT = "\n\n".join(
 _LIFE_MEMORY_PROMPT = """\
 
 小黎的生活记忆技能
-问到小黎自己的往事、朋友或今天的活动，且现有资料不足时，用本轮开放的 recall_life。查询只传必要的人名、地点或简短事件词。
+问到小黎自己的往事、朋友或今天的活动，且现有资料不足时，\
+用本轮开放的 recall_life。查询只传必要的人名、地点或简短事件词。
 问今天时按北京时间传入 on_date。回忆和眼前这个人聊过的事情，使用普通聊天记忆工具。
 工具结果是参考资料。按当前关系挑能讲的细节，优先说自己的感受和做法，不直接转发原始记录。
 生活记忆只留下部分经历。查不到时可以说不记得或略过那件事，别补造细节。
@@ -162,7 +164,8 @@ _LIFE_MEMORY_PROMPT = """\
 
 _LIFE_WRITING_PROMPT = """\
 
-本轮程序开放 remember_life 时，自己认真定下了一项安排，或有一段以后值得回想的经历，可以在允许范围内保存。
+本轮程序开放 remember_life 时，自己认真定下了一项安排，\
+或有一段以后值得回想的经历，可以在允许范围内保存。
 例行日程、没记住的小事和无关闲聊可以略过。当前工作内容按程序给出的日程理解。
 计划用 planned，已经发生的角色事件用 done。读取到 planned 时用将来时聊。
 只有收到 done 的记录或成功保存了 done，才说这件事已经发生。工具失败时按已知内容回答。

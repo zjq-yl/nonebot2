@@ -1,12 +1,14 @@
 """Give an active QQ group one chance to restart a natural conversation."""
 
+# ruff: noqa: TID252 -- Keep imports within isolated plugin test packages.
+
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 from time import time
 
 from nonebot import get_bots, get_driver, logger
-from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, MessageSegment
+from nonebot.adapters.onebot.v11 import Bot, GroupMessageEvent, Message, MessageSegment
 from nonebot.adapters.onebot.v11.exception import OneBotV11AdapterException
 from nonebot.message import event_preprocessor
 from openai import APIError, AsyncOpenAI
@@ -103,10 +105,12 @@ class GroupOpener:
                     continue
                 bot = get_bots().get(key[0])
                 if text and isinstance(bot, Bot):
-                    await bot.send_group_msg(
-                        group_id=key[1],
-                        message=MessageSegment.text(text),
-                        _timeout=_OPENING_TIMEOUT_SECONDS,
+                    await asyncio.wait_for(
+                        bot.send_group_msg(
+                            group_id=key[1],
+                            message=Message(MessageSegment.text(text)),
+                        ),
+                        timeout=_OPENING_TIMEOUT_SECONDS,
                     )
                     self._cooling_down.add(key)
                     loop.call_later(
@@ -115,7 +119,7 @@ class GroupOpener:
                         key,
                     )
                 return
-        except OneBotV11AdapterException as exc:
+        except (OneBotV11AdapterException, asyncio.TimeoutError) as exc:
             logger.debug("群聊未开启新话题 ({})", type(exc).__name__)
         finally:
             del self._windows[key]

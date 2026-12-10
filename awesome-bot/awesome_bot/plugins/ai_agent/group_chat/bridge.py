@@ -1,5 +1,7 @@
 """Explicit, administrator-only use of group context from QQ private chat."""
 
+# ruff: noqa: TID252 -- Keep imports within isolated plugin test packages.
+
 from __future__ import annotations
 
 import asyncio
@@ -61,11 +63,13 @@ def _is_group_nudge(event: MessageEvent) -> bool:
 
 async def _ensure_group_member(bot: Bot, event: MessageEvent, group_id: int) -> None:
     try:
-        member = await bot.get_group_member_info(
-            group_id=group_id,
-            user_id=event.user_id,
-            no_cache=True,
-            _timeout=_ONEBOT_TIMEOUT_SECONDS,
+        member = await asyncio.wait_for(
+            bot.get_group_member_info(
+                group_id=group_id,
+                user_id=event.user_id,
+                no_cache=True,
+            ),
+            timeout=_ONEBOT_TIMEOUT_SECONDS,
         )
     except OneBotV11AdapterException as exc:
         raise GroupBridgeError(_UNVERIFIED_MEMBERSHIP) from exc
@@ -219,11 +223,13 @@ class GroupBridge:
             # 生成期间原消息可能被撤回，也可能已经收到小黎的回复。
             if not await storage.api.can_reply_to_group_message(event.self_id, target):
                 raise GroupBridgeError(_UNAVAILABLE_TARGET)
-            await bot.send_group_msg(
-                group_id=target.group_id,
-                message=MessageSegment.reply(target.message_id)
-                + MessageSegment.text(text),
-                _timeout=_ONEBOT_TIMEOUT_SECONDS,
+            await asyncio.wait_for(
+                bot.send_group_msg(
+                    group_id=target.group_id,
+                    message=MessageSegment.reply(target.message_id)
+                    + MessageSegment.text(text),
+                ),
+                timeout=_ONEBOT_TIMEOUT_SECONDS,
             )
         return f"已经在群 {target.group_id} 引用回复了你那条消息"
 
