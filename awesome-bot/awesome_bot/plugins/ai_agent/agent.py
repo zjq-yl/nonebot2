@@ -29,6 +29,7 @@ from openai import APIError, AsyncOpenAI
 from openai.types.chat import ChatCompletionMessageParam
 
 from .config import Config
+from .chat_deletion import install_chat_deletion
 from .daily_life import install_life_schedule
 from .group_chat.bridge import install_group_bridge
 from .group_chat.opener import install_group_openers
@@ -137,6 +138,7 @@ if client is not None:
         install_group_openers(config, client)
 # 同一群或私聊串行回答，成功发送及保存后，下个问题才能继续读取历史。
 _conversation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+install_chat_deletion(_conversation_locks)
 _group_requests: dict[str, int] = {}
 _group_topics: dict[str, GroupTopic] = {}
 _group_topic_cooldowns: set[str] = set()

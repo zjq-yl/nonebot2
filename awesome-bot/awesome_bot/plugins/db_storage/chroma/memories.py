@@ -82,3 +82,18 @@ async def search_memories(
 async def delete_memory(scope: ConversationScope, memory_id: int) -> None:
     identifier = record_id(scope, memory_id)
     await run(lambda collection: collection.delete(ids=[identifier]))
+
+
+async def delete_message_index(scope: ConversationScope) -> int:
+    """Delete only raw message chunks for the exact conversation."""
+
+    def delete(collection) -> int:  # noqa: ANN001 - Chroma collection is supplied by run.
+        count = 0
+        where = scope_filter(scope)
+        where["$and"].append({"record_type": "message"})
+        while ids := collection.get(where=where, include=[], limit=1000)["ids"]:
+            collection.delete(ids=ids)
+            count += len(ids)
+        return count
+
+    return await run(delete)

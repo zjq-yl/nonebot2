@@ -96,6 +96,32 @@ class StorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(await vectors.search_memories(c, "茶")), 1)
         self.assertEqual(len(await vectors.search_memories(d, "茶")), 1)
 
+    async def test_delete_message_index_preserves_memories_and_other_chats(self):
+        first, second = scope(), scope(conversation=2)
+        with (
+            patch.object(chat_vectors, "encode", side_effect=fake_encode),
+            patch.object(chat_vectors, "split_text", side_effect=lambda text: [text]),
+        ):
+            await chat_vectors.upsert_message(first, 10, "茶", "55", 1)
+            await chat_vectors.upsert_message(second, 10, "茶", "55", 1)
+        await vectors.upsert_memory(first, 20, "喜欢喝茶")
+
+        self.assertEqual(await vectors.delete_message_index(first), 1)
+        self.assertEqual(await vectors.delete_message_index(first), 0)
+        self.assertEqual(len(await vectors.search_memories(first, "茶")), 1)
+        remaining = await chroma.run(
+            lambda collection: collection.get(
+                where={
+                    "$and": [
+                        {"conversation_id": "2"},
+                        {"record_type": "message"},
+                    ]
+                },
+                include=[],
+            )["ids"]
+        )
+        self.assertEqual(len(remaining), 1)
+
     async def test_model_mismatch_and_input_validation(self):
         await vectors.upsert_memory(scope(), 1, "茶")
         await chroma.close_chroma()

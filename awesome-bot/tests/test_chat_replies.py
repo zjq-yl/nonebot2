@@ -29,6 +29,7 @@ group_package = ModuleType(f"{PACKAGE}.group_chat")
 group_package.__path__ = [str(Path(package.__path__[0]) / "group_chat")]
 modules[group_package.__name__] = group_package
 for name, exports in {
+    "chat_deletion": {"install_chat_deletion": Mock()},
     "daily_life": {"install_life_schedule": Mock()},
     "group_chat.bridge": {"install_group_bridge": Mock()},
     "long_term": {"queue_private_messages": Mock()},

@@ -75,6 +75,10 @@ xvfb-run -a "$HOME/Napcat/opt/QQ/qq" --no-sandbox
 - 发 `/群聊 123456789 刚才聊什么`，小黎会结合你们的私聊和指定群的近期记录，在私聊里回答。
 - 发 `群里快回`，小黎会找你最近五分钟在哪个群发过文字，再引用你最近的那条群消息回复。匹配到多个群时，发 `/群回复 123456789` 选群。发给群里的回复只参考该群的消息。
 
+### 管理员删除本地聊天原文
+
+已添加为好友的 `SUPERUSERS` 管理员可在私聊发送 `/delect 群 123456789` 或 `/delect 私聊 123456789`（也支持 `/delete`）。命令只处理当前机器人账号下指定会话的本地原始消息、附件记录、消息向量、近期缓存和睡眠待回复消息，不撤回 QQ 平台消息。已写入的长期记忆、人物观察、画像和会话摘要保留；关联原消息 ID 的来源链接会清除。已有 MySQL 数据库需先应用 `awesome_bot/plugins/db_storage/mysql/migrations/002_preserve_summary_on_chat_delete.sql`，新建库使用更新后的初始建表脚本。
+
 ## MiniMax 聊天和媒体
 
 在 `.env` 填写 `MINIMAX_API_KEY`，然后在 `awesome-bot` 目录重启 `nb run`。默认连接中国站 `https://api.minimax.cn`，国际站账号将 `MINIMAX_BASE_URL` 改为 `https://api.minimax.io`。账单和可用模型取决于密钥所属账号的套餐或余额。[MiniMax 官方接入说明](https://platform.minimax.cn/docs/guides/quickstart-preparation)

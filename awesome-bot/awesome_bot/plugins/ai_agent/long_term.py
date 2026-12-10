@@ -3,6 +3,8 @@
 import asyncio
 import json
 import re
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Literal
 from weakref import WeakValueDictionary
@@ -81,6 +83,16 @@ class _PendingBatch:
 
 
 _pending: dict[tuple[int, int], _PendingBatch] = {}
+
+
+@asynccontextmanager
+async def hold_private_memory(self_id: int, user_id: int) -> AsyncIterator[None]:
+    """Drain any active extraction before a conversation is purged."""
+    key = (self_id, user_id)
+    _discard_pending(key)
+    async with _locks.setdefault(key, asyncio.Lock()):
+        _discard_pending(key)
+        yield
 
 
 def _start(coro) -> None:

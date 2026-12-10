@@ -28,10 +28,6 @@ async def read_group_aliases(self_id: int, group_id: int) -> list[tuple[str, int
           AND c.message_type = 'group'
           AND o.usage_scope = 'source_only' AND o.status = 'active'
           AND o.description LIKE :prefix
-          AND EXISTS (
-              SELECT 1 FROM profile_observation_sources AS s
-              WHERE s.observation_id = o.id AND s.group_message_id IS NOT NULL
-          )
           AND NOT EXISTS (
               SELECT 1 FROM profile_observation_sources AS s
               JOIN group_messages AS m ON m.id = s.group_message_id

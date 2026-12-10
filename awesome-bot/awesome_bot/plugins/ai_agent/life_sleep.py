@@ -101,6 +101,14 @@ def _forget(bot: int, kind: str, target: int, sender: int, message_id: int) -> N
         )
 
 
+def clear_sleep_messages(bot: int, kind: str, target: int) -> None:
+    with closing(_connect()) as connection, connection:
+        connection.execute(
+            "DELETE FROM pending WHERE bot=? AND kind=? AND target=?",
+            (bot, kind, target),
+        )
+
+
 async def _deliver_one(
     adapter_bot: Bot,
     row: tuple[str, int, int, int, str, int],
