@@ -8,9 +8,9 @@ from nonebot import require
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, MessageEvent
 from openai.types.chat import ChatCompletionMessageParam
 
-from .prompts import format_message_time
-from .qq_transport import strip_reply_metadata
-from .stickers import cached_sticker_description, media_hint
+from ..media.stickers import cached_sticker_description, media_hint  # noqa: TID252
+from ..prompts import format_message_time  # noqa: TID252
+from ..qq_transport import strip_reply_metadata  # noqa: TID252
 
 storage = require("db_storage")
 

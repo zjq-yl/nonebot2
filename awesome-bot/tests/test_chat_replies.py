@@ -30,12 +30,12 @@ group_package.__path__ = [str(Path(package.__path__[0]) / "group_chat")]
 modules[group_package.__name__] = group_package
 for name, exports in {
     "chat_deletion": {"install_chat_deletion": Mock()},
-    "daily_life": {"install_life_schedule": Mock()},
+    "life.daily_life": {"install_life_schedule": Mock()},
     "group_chat.bridge": {"install_group_bridge": Mock()},
-    "long_term": {"queue_private_messages": Mock()},
-    "memory": {"load_history": AsyncMock(), "format_user_message": Mock()},
+    "memory.long_term": {"queue_private_messages": Mock()},
+    "memory.history": {"load_history": AsyncMock(), "format_user_message": Mock()},
     "poke": {"install_poke_handlers": Mock()},
-    "tools": {"TOOLS": [], "search_memory": AsyncMock()},
+    "memory.tools": {"TOOLS": [], "search_memory": AsyncMock()},
 }.items():
     stub = ModuleType(f"{PACKAGE}.{name}")
     vars(stub).update(exports)
@@ -48,7 +48,7 @@ with (
     patch("nonebot.get_plugin_config", side_effect=lambda model: model()),
 ):
     agent = importlib.import_module(f"{PACKAGE}.agent")
-    meme_reply = importlib.import_module(f"{PACKAGE}.meme_reply")
+    meme_reply = importlib.import_module(f"{PACKAGE}.media.meme_reply")
     group_reply = importlib.import_module(f"{PACKAGE}.group_chat.reply")
 
 BURST = "<QQ_SPLIT>\n你这也太拼了\n先吃点东西吧"

@@ -8,9 +8,11 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import ModuleType, SimpleNamespace
+from typing import Any
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 from nonebot.adapters.onebot.v11 import (
     GroupMessageEvent,
     Message,
@@ -25,12 +27,16 @@ modules.__path__ = [
 ]
 sys.modules[PACKAGE] = modules
 with patch("nonebot.get_plugin_config", side_effect=lambda model: model()):
-    daily_life = importlib.import_module(f"{PACKAGE}.daily_life")
-    life_time = importlib.import_module(f"{PACKAGE}.life_time")
-    routine = importlib.import_module(f"{PACKAGE}.life_routine")
-    appointments = importlib.import_module(f"{PACKAGE}.life_appointments")
-    reading = importlib.import_module(f"{PACKAGE}.life_reading")
-    project = importlib.import_module(f"{PACKAGE}.life_project")
+    daily_life = importlib.import_module(f"{PACKAGE}.life.daily_life")
+    life_time = importlib.import_module(f"{PACKAGE}.life.life_time")
+    routine = importlib.import_module(f"{PACKAGE}.life.life_routine")
+    appointments = importlib.import_module(f"{PACKAGE}.life.life_appointments")
+    reading = importlib.import_module(f"{PACKAGE}.life.life_reading")
+    project = importlib.import_module(f"{PACKAGE}.life.life_project")
+    life_events = importlib.import_module(f"{PACKAGE}.life.life_events")
+    muse_life = importlib.import_module(f"{PACKAGE}.memory.muse_life")
+    planning = importlib.import_module(f"{PACKAGE}.planning_agent")
+    persona = importlib.import_module(f"{PACKAGE}.memory.persona_memory")
 
 
 class DailyLifeTests(IsolatedAsyncioTestCase):
@@ -570,3 +576,271 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
         self.assertIn(reflection["reaction"], result)
         self.assertIn(source.url, result)
         self.assertNotIn(source.text, result)
+
+    async def test_routine_events_advance_once_and_replay_after_restart(self) -> None:
+        class FakeMuse:
+            def __init__(self) -> None:
+                self.events: dict[str, Any] = {}
+                self.writes = 0
+
+            async def search_events(self, _persona: str, **options: object):
+                event = self.events.get(str(options.get("event_id")))
+                return muse_life.LifeEventSearch(
+                    skill_version="test", events=[event] if event else []
+                )
+
+            async def put_event(
+                self,
+                _persona: str,
+                event_id: str,
+                event: Any,
+                *,
+                request_id: str,
+                expected_revision: int,
+            ):
+                assert request_id
+                old = self.events.get(event_id)
+                revision = old.revision if old else 0
+                assert expected_revision == revision
+                stored = muse_life.StoredLifeEvent(
+                    **event.model_dump(), event_id=event_id, revision=revision + 1
+                )
+                self.events[event_id] = stored
+                self.writes += 1
+                return muse_life.LifeEventWrite(event=stored, skill_version="test")
+
+        muse = FakeMuse()
+        midnight = datetime(2026, 12, 8, 0, tzinfo=daily_life.BEIJING_TIME)
+        lunch = routine.meals_for("1001", midnight)[1]
+        event_id = "meal-2026-12-08-2"
+        await life_events.sync_routine_events(muse, "1001", midnight)
+        self.assertEqual(muse.events[event_id].state, "planned")
+
+        after_lunch = lunch.finished + timedelta(minutes=1)
+        await life_events.sync_routine_events(muse, "1001", after_lunch)
+        stored = muse.events[event_id]
+        self.assertEqual(stored.state, "done")
+        self.assertEqual(stored.actual_start, lunch.arrived)
+        self.assertEqual(stored.actual_end, lunch.finished)
+        count = muse.writes
+        await life_events.sync_routine_events(muse, "1001", after_lunch)
+        self.assertEqual(muse.writes, count)
+
+    async def test_muse_event_request_matches_shared_contract(self) -> None:
+        event = muse_life.LifeEvent(
+            title="午饭",
+            content="计划吃番茄牛腩面。",
+            kind="meal",
+            state="planned",
+            on_date=date(2026, 12, 8),
+            planned_start="2026-12-08T12:00:00+08:00",
+            planned_end="2026-12-08T12:30:00+08:00",
+            source="routine",
+            visibility="public",
+        )
+        seen: list[dict] = []
+
+        def serve(request: httpx.Request) -> httpx.Response:
+            self.assertEqual(request.method, "PUT")
+            self.assertEqual(
+                request.url.path, "/v1/personas/xiaoli/1001/events/lunch-2026-12-08"
+            )
+            self.assertEqual(request.headers["Authorization"], "Bearer test-token")
+            body = json.loads(request.content)
+            seen.append(body)
+            return httpx.Response(
+                200,
+                json={
+                    "event": {
+                        **body["event"],
+                        "event_id": "lunch-2026-12-08",
+                        "revision": 1,
+                    },
+                    "skill_version": "v1",
+                },
+            )
+
+        transport = httpx.MockTransport(serve)
+
+        def test_http(_client: Any) -> httpx.AsyncClient:
+            return httpx.AsyncClient(
+                base_url="http://muse.test",
+                headers={"Authorization": "Bearer test-token"},
+                transport=transport,
+            )
+
+        with patch.object(muse_life.MuseLifeClient, "_http", test_http):
+            client = muse_life.MuseLifeClient("http://muse.test", "test-token")
+            result = await client.put_event(
+                "1001",
+                "lunch-2026-12-08",
+                event,
+                request_id="lunch-planned",
+                expected_revision=0,
+            )
+        self.assertEqual(result.event.state, "planned")
+        self.assertEqual(seen[0]["expected_revision"], 0)
+        self.assertEqual(
+            seen[0]["event"]["planned_start"], "2026-12-08T12:00:00+08:00"
+        )
+
+    async def test_planner_rejects_invalid_dependencies_before_reply(self) -> None:
+        invalid = {
+            "decision": "ready",
+            "steps": [
+                {
+                    "action": "安排会议",
+                    "depends_on": [2],
+                    "required_inputs": [],
+                    "verification": "检查日历结果",
+                }
+            ],
+            "missing_information": [],
+            "summary": "已经安排好",
+        }
+        create = AsyncMock(
+            return_value=SimpleNamespace(
+                choices=[
+                    SimpleNamespace(
+                        message=SimpleNamespace(content=json.dumps(invalid))
+                    )
+                ]
+            )
+        )
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+        )
+        client.with_options = lambda **_options: client
+        answer = await planning.plan_task(
+            client,
+            "test-model",
+            {"goal": "安排会议", "constraints": ["下午完成"]},
+            muse=None,
+            now=datetime(2026, 12, 8, 9, tzinfo=daily_life.BEIJING_TIME).timestamp(),
+        )
+        self.assertIn("error", json.loads(answer))
+        create.assert_awaited_once()
+
+    async def test_planner_uses_registered_muse_skill_as_reference(self) -> None:
+        plan = {
+            "decision": "clarify",
+            "steps": [],
+            "missing_information": ["会议日期"],
+            "summary": "先确认日期再安排。",
+        }
+        create = AsyncMock(
+            side_effect=[
+                SimpleNamespace(
+                    choices=[SimpleNamespace(message=SimpleNamespace(content="calendar"))]
+                ),
+                SimpleNamespace(
+                    choices=[
+                        SimpleNamespace(
+                            message=SimpleNamespace(content=json.dumps(plan))
+                        )
+                    ]
+                ),
+            ]
+        )
+        client = SimpleNamespace(
+            chat=SimpleNamespace(completions=SimpleNamespace(create=create))
+        )
+        client.with_options = lambda **_options: client
+        muse = SimpleNamespace(
+            task_skills=AsyncMock(
+                return_value=[
+                    muse_life.TaskSkillSummary(
+                        name="calendar", description="安排日程", version="v1"
+                    )
+                ]
+            ),
+            task_skill=AsyncMock(
+                return_value=muse_life.TaskSkill(
+                    name="calendar",
+                    description="安排日程",
+                    version="v1",
+                    content="先查可用时间，再确认日期。",
+                )
+            ),
+        )
+        answer = await planning.plan_task(
+            client,
+            "test-model",
+            {"goal": "安排会议"},
+            muse=muse,
+            now=datetime(2026, 12, 8, 9, tzinfo=daily_life.BEIJING_TIME).timestamp(),
+        )
+        self.assertEqual(json.loads(answer)["missing_information"], ["会议日期"])
+        muse.task_skill.assert_awaited_once_with("calendar")
+        context = json.loads(create.await_args_list[1].kwargs["messages"][1]["content"])
+        self.assertEqual(context["已选任务技能"]["version"], "v1")
+        self.assertIn("先查可用时间", context["已选任务技能"]["content"])
+
+    async def test_group_life_lookup_returns_only_public_events(self) -> None:
+        event = muse_life.LifeEvent(
+            title="午饭",
+            content="中午吃了面。",
+            kind="meal",
+            state="done",
+            on_date=date(2026, 12, 8),
+            actual_start="2026-12-08T12:00:00+08:00",
+            actual_end="2026-12-08T12:30:00+08:00",
+            source="routine",
+            visibility="public",
+        )
+        public = muse_life.StoredLifeEvent(
+            **event.model_dump(), event_id="lunch", revision=1
+        )
+        private = muse_life.StoredLifeEvent(
+            **event.model_dump(exclude={"visibility"}),
+            visibility="trusted",
+            event_id="private",
+            revision=1,
+        )
+        fake_muse = SimpleNamespace(
+            search_events=AsyncMock(
+                return_value=muse_life.LifeEventSearch(
+                    skill_version="v1", events=[public, private]
+                )
+            )
+        )
+        group = GroupMessageEvent.model_construct(self_id=1001, user_id=2002)
+        with (
+            patch.object(persona.config, "muse_api_token", "test-token"),
+            patch.object(persona.config, "muse_life_events_enabled", new=True),
+            patch.object(persona, "life_client", return_value=fake_muse),
+        ):
+            self.assertEqual(
+                persona.available_persona_tools(group, public_life=False), []
+            )
+            names = [
+                tool["function"]["name"]
+                for tool in persona.available_persona_tools(group, public_life=True)
+            ]
+            self.assertEqual(names, ["recall_public_life"])
+            answer = await persona.use_persona_memory(
+                "recall_public_life", {"on_date": "2026-12-08"}, group, "0:0"
+            )
+        memories = json.loads(answer)["memories"]
+        self.assertEqual([item["event_id"] for item in memories], ["lunch"])
+
+    def test_migrated_muse_event_without_exact_times_remains_searchable(self) -> None:
+        legacy = muse_life.StoredLifeEvent.model_validate(
+            {
+                "event_id": "legacy-abc123",
+                "revision": 1,
+                "title": "去书店",
+                "content": "那天逛了书店。",
+                "kind": "other",
+                "state": "done",
+                "on_date": "2026-12-08",
+                "planned_start": None,
+                "planned_end": None,
+                "actual_start": None,
+                "actual_end": None,
+                "source": "tool",
+                "visibility": "trusted",
+            }
+        )
+        self.assertEqual(legacy.state, "done")
+        self.assertIsNone(legacy.actual_start)

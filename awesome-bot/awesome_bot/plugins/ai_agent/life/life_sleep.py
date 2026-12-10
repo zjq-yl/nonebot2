@@ -18,11 +18,11 @@ from nonebot.adapters.onebot.v11 import (
 from nonebot.adapters.onebot.v11.exception import ActionFailed, NetworkError
 from openai import AsyncOpenAI
 
+from ..short_reply import draft_short_reply  # noqa: TID252
 from .life_routine import schedule_config, sleeping_until
-from .short_reply import draft_short_reply
 
 BEIJING_TIME = timezone(timedelta(hours=8))
-_DATABASE = Path(__file__).resolve().parents[3] / "data" / "xiaoli-sleep-inbox.sqlite3"
+_DATABASE = Path(__file__).resolve().parents[4] / "data" / "xiaoli-sleep-inbox.sqlite3"
 
 
 def sleeping_for(

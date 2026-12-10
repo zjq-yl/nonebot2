@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING
 
 from nonebot import logger
 
-from .persona_memory import is_admin_private
+from .memory.persona_memory import is_admin_private
 
 if TYPE_CHECKING:
     from collections.abc import Sequence

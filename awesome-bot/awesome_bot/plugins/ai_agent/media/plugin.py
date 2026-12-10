@@ -19,7 +19,7 @@ from nonebot.adapters.onebot.v11.exception import ActionFailed
 from nonebot.matcher import Matcher
 from nonebot.params import CommandArg
 
-from .minimax import MiniMaxConfig
+from ..minimax import MiniMaxConfig  # noqa: TID252
 
 config = get_plugin_config(MiniMaxConfig)
 _POLL_SECONDS = 10

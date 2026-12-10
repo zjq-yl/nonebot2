@@ -17,10 +17,10 @@ package = ModuleType(PACKAGE)
 package.__path__ = [
     str(Path(__file__).resolve().parents[1] / "awesome_bot/plugins/ai_agent")
 ]
-memory = ModuleType(f"{PACKAGE}.memory")
+memory = ModuleType(f"{PACKAGE}.memory.history")
 memory.load_history = AsyncMock()
 memory.load_conversation_history = AsyncMock()
-persona = ModuleType(f"{PACKAGE}.persona_memory")
+persona = ModuleType(f"{PACKAGE}.memory.persona_memory")
 persona.can_share_personal_details = Mock(return_value=False)
 persona.is_admin_private = Mock(return_value=True)
 

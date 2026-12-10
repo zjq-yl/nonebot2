@@ -15,7 +15,7 @@ package = ModuleType(PACKAGE)
 package.__path__ = [
     str(Path(__file__).resolve().parents[1] / "awesome_bot/plugins/ai_agent")
 ]
-memory = ModuleType(f"{PACKAGE}.memory")
+memory = ModuleType(f"{PACKAGE}.memory.history")
 memory.load_history = AsyncMock(return_value=[])
 sys.modules[PACKAGE] = package
 sys.modules[memory.__name__] = memory

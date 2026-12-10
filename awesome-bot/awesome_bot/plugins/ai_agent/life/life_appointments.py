@@ -21,7 +21,14 @@ from nonebot.message import event_preprocessor
 from nonebot.typing import T_State
 from openai import AsyncOpenAI
 
-from .group_chat.reply import mentions_bot
+from ..group_chat.reply import mentions_bot  # noqa: TID252
+from ..memory.persona_memory import (  # noqa: TID252
+    BEIJING_TIME,
+    config,
+    is_admin_message,
+    is_admin_private,
+)
+from ..short_reply import draft_short_reply  # noqa: TID252
 from .life_routine import (
     Activity,
     busy_focus_end,
@@ -31,11 +38,9 @@ from .life_routine import (
     sleeping_until,
 )
 from .life_sleep import sleeping_for
-from .persona_memory import BEIJING_TIME, config, is_admin_message, is_admin_private
-from .short_reply import draft_short_reply
 
 _DATABASE = (
-    Path(__file__).resolve().parents[3] / "data" / "xiaoli-chat-appointments.sqlite3"
+    Path(__file__).resolve().parents[4] / "data" / "xiaoli-chat-appointments.sqlite3"
 )
 _CONFIRM = {
     "好",

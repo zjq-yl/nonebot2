@@ -10,8 +10,8 @@ import httpx
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, Field
 
-from .minimax import reasoning_options
-from .prompts import SYSTEM_SECURITY_BOUNDARY
+from ..minimax import reasoning_options  # noqa: TID252
+from ..prompts import SYSTEM_SECURITY_BOUNDARY  # noqa: TID252
 
 _BOOK_LIMIT = 60
 _WIKI_BOOK = re.compile(

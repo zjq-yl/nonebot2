@@ -23,9 +23,9 @@ package.__path__ = [
 ]
 sys.modules[PACKAGE] = package
 with patch("nonebot.get_plugin_config", side_effect=lambda model: model()):
-    routine = importlib.import_module(f"{PACKAGE}.life_routine")
-    clock = importlib.import_module(f"{PACKAGE}.life_time")
-    sleep = importlib.import_module(f"{PACKAGE}.life_sleep")
+    routine = importlib.import_module(f"{PACKAGE}.life.life_routine")
+    clock = importlib.import_module(f"{PACKAGE}.life.life_time")
+    sleep = importlib.import_module(f"{PACKAGE}.life.life_sleep")
 
 BEIJING = timezone(timedelta(hours=8))
 

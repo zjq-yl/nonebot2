@@ -50,7 +50,7 @@ storage = types.SimpleNamespace(
     api=types.SimpleNamespace(get_recent_messages=AsyncMock())
 )
 with patch("nonebot.require", return_value=storage):
-    memory = importlib.import_module("_memory_subject.memory")
+    memory = importlib.import_module("_memory_subject.memory.history")
 
 
 def event(kind="private", sender=111, group=555, message_id=12):

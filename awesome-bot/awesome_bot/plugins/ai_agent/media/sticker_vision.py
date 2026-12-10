@@ -19,7 +19,7 @@ from openai import APIError, AsyncOpenAI
 from PIL import Image, ImageOps
 from pydantic import Field, SecretStr
 
-from .minimax import MiniMaxConfig, reasoning_options
+from ..minimax import MiniMaxConfig, reasoning_options  # noqa: TID252
 from .stickers import (
     cached_sticker_description,
     native_face_id,

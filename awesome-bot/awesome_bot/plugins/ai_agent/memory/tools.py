@@ -11,13 +11,13 @@ from nonebot.adapters.onebot.v11 import (
 )
 from openai.types.chat import ChatCompletionToolUnionParam
 
+from ..prompts import format_message_time  # noqa: TID252
+from ..qq_transport import strip_reply_metadata  # noqa: TID252
 from .long_term import db, private_scope
-from .prompts import format_message_time
-from .qq_transport import strip_reply_metadata
 
 storage = require("db_storage")
 
-from ..db_storage.schemas import ConversationScope
+from ...db_storage.schemas import ConversationScope  # noqa: TID252
 
 _MAX_MEMORY_DISTANCE = 0.65
 

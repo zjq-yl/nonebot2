@@ -7,7 +7,7 @@
 from datetime import date, datetime, timedelta, timezone
 
 # Keep imports within the loaded plugin package, including isolated test packages.
-from ..work_schedule import ROLE_OCCUPATION, work_status  # noqa: TID252
+from ..life.work_schedule import ROLE_OCCUPATION, work_status  # noqa: TID252
 
 # 时间与角色基础数据；完整生日只用于计算年龄，不进入生成的提示词。
 _BIRTH_DATE = date(2004, 3, 9)

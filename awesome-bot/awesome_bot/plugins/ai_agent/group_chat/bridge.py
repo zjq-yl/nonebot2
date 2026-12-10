@@ -1,6 +1,6 @@
 """Explicit, administrator-only use of group context from QQ private chat."""
 
-# ruff: noqa: TID252 -- Keep imports within isolated plugin test packages.
+
 
 from __future__ import annotations
 
@@ -15,22 +15,22 @@ from typing import TYPE_CHECKING
 from nonebot import logger, on_command, on_message, require
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageEvent, MessageSegment
 from nonebot.adapters.onebot.v11.exception import OneBotV11AdapterException
-from nonebot.matcher import Matcher  # noqa: TC002 - NoneBot resolves handler annotations at runtime.
+from nonebot.matcher import Matcher
 from nonebot.params import CommandArg
 from openai import APIError, AsyncOpenAI
 
-from ..memory import load_conversation_history, load_history
-from ..minimax import reasoning_options
-from ..persona_memory import can_share_personal_details, is_admin_private
-from ..prompts import build_system_prompt
-from ..qq_transport import strip_reply_metadata
+from ..memory.history import load_conversation_history, load_history  # noqa: TID252
+from ..memory.persona_memory import can_share_personal_details, is_admin_private  # noqa: TID252
+from ..minimax import reasoning_options  # noqa: TID252
+from ..prompts import build_system_prompt  # noqa: TID252
+from ..qq_transport import strip_reply_metadata  # noqa: TID252
 
 if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessageParam
 
     from awesome_bot.plugins.db_storage.mysql.queries import GroupReplyTarget
 
-    from ..config import Config
+    from ..config import Config  # noqa: TID252
 
 storage = require("db_storage")
 

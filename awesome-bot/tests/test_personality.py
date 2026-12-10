@@ -21,7 +21,7 @@ package.__path__ = [
 sys.modules[PACKAGE] = package
 with patch("nonebot.get_plugin_config", side_effect=lambda model: model()):
     personality = importlib.import_module(f"{PACKAGE}.personality")
-    persona_memory = importlib.import_module(f"{PACKAGE}.persona_memory")
+    persona_memory = importlib.import_module(f"{PACKAGE}.memory.persona_memory")
 
 
 def private(

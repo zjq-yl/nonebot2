@@ -21,8 +21,8 @@ package.__path__ = [
 ]
 sys.modules[PACKAGE] = package
 with patch("nonebot.get_plugin_config", side_effect=lambda model: model()):
-    vision = importlib.import_module(f"{PACKAGE}.sticker_vision")
-    stickers = importlib.import_module(f"{PACKAGE}.stickers")
+    vision = importlib.import_module(f"{PACKAGE}.media.sticker_vision")
+    stickers = importlib.import_module(f"{PACKAGE}.media.stickers")
 
 
 class StickerVisionTests(IsolatedAsyncioTestCase):

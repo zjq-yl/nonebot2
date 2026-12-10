@@ -34,7 +34,7 @@ _SEND_FACE_LABELS = {
     264: "捂脸",
     319: "比心",
 }
-_DIRECTORY = Path(__file__).resolve().parents[3] / "data" / "stickers"
+_DIRECTORY = Path(__file__).resolve().parents[4] / "data" / "stickers"
 _EXTENSIONS = {".png", ".gif", ".jpg", ".jpeg", ".webp"}
 _SAFE_NAME = re.compile(r"[\w-]{1,32}")
 _MEDIA_ID = re.compile(r"[A-Za-z0-9_.+=-]{1,512}")

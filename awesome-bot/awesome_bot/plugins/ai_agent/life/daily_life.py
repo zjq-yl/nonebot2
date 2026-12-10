@@ -17,7 +17,24 @@ from nonebot.params import CommandArg
 from openai import APIError, AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
 
+from ..memory.persona_memory import (  # noqa: TID252
+    BEIJING_TIME,
+    TOPICS,
+    config,
+    is_admin_private,
+    life_client,
+    life_events_enabled,
+    request_life,
+)
+from ..minimax import reasoning_options  # noqa: TID252
+from ..prompts import (  # noqa: TID252
+    SYSTEM_SECURITY_BOUNDARY,
+    beijing_clock_label,
+    beijing_date_label,
+    build_persona_context,
+)
 from .life_appointments import scheduled_chat_times
+from .life_events import sync_personal_event, sync_routine_events
 from .life_project import latest_project_report, run_personal_project
 from .life_reading import ReadingPlan, reflect_on_book
 from .life_routine import (
@@ -32,14 +49,6 @@ from .life_routine import (
 )
 from .life_time import life_time_snapshot
 from .life_work import run_work_check
-from .minimax import reasoning_options
-from .persona_memory import BEIJING_TIME, TOPICS, config, is_admin_private, request_life
-from .prompts import (
-    SYSTEM_SECURITY_BOUNDARY,
-    beijing_clock_label,
-    beijing_date_label,
-    build_persona_context,
-)
 from .work_schedule import (
     HANDOFF_START,
     LUNCH_END,
@@ -67,7 +76,7 @@ topics 从家庭、朋友、学校、工作、感情、旅行、日常中选一�
 """
 
 _STAGE_DATABASE = (
-    Path(__file__).resolve().parents[3] / "data" / "xiaoli-life-checks.sqlite3"
+    Path(__file__).resolve().parents[4] / "data" / "xiaoli-life-checks.sqlite3"
 )
 _PLAN_INSTRUCTIONS = (
     '如果定下了一项需要占用时间的个人安排，只输出 {"activity":"具体活动",'
@@ -143,6 +152,10 @@ _DAILY_DECISION = TypeAdapter(DailyEntry | ReadingPlan | PersonalPlan | None)
 async def _save_plan(
     persona_id: str, now: datetime, key: str, activity: Activity
 ) -> None:
+    if life_events_enabled():
+        # The local reservation is replayed by sync_routine_events if Muse is down.
+        await sync_personal_event(life_client(), persona_id, key, activity, now)
+        return
     entry = DailyEntry(
         title=activity.name,
         content=(
@@ -419,7 +432,16 @@ def install_life_schedule(client: AsyncOpenAI, model: str) -> None:
 
     async def advance_connected(persona_id: str, now: datetime) -> None:
         try:
-            await sync_completed_meals(persona_id, now)
+            if life_events_enabled():
+                try:
+                    await sync_routine_events(life_client(), persona_id, now)
+                except (httpx.HTTPError, ValueError, OSError, RuntimeError) as error:
+                    logger.warning(
+                        "人物 Skill 事件同步未完成，稍后重试 ({})",
+                        type(error).__name__,
+                    )
+            else:
+                await sync_completed_meals(persona_id, now)
             if personal_project_time(now):
                 await asyncio.to_thread(run_personal_project, persona_id, now.date())
             await advance_life(persona_id, now, client, model)
@@ -444,7 +466,7 @@ def install_life_schedule(client: AsyncOpenAI, model: str) -> None:
         tick,
         "cron",
         id="xiaoli-daily-life",
-        hour="9-23",
+        hour="0-23" if life_events_enabled() else "9-23",
         minute="0,30",
         timezone=BEIJING_TIME,
         max_instances=1,

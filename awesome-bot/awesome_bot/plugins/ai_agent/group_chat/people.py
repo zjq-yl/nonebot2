@@ -1,6 +1,6 @@
 """Recognize group members by QQ names and names grounded in conversation."""
 
-# ruff: noqa: TID252 -- Keep imports within isolated plugin test packages.
+
 
 import asyncio
 import json
@@ -20,8 +20,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from pymysql import MySQLError
 from redis.exceptions import RedisError
 
-from ..minimax import reasoning_options
-from ..prompts import SYSTEM_SECURITY_BOUNDARY
+from ..minimax import reasoning_options  # noqa: TID252
+from ..prompts import SYSTEM_SECURITY_BOUNDARY  # noqa: TID252
 
 _MAX_GROUPS = 96
 _REFRESH_SECONDS = 300

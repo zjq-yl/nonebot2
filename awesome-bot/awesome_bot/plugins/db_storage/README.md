@@ -45,7 +45,7 @@ MySQL 保存成功后先更新 Redis 近期缓存，再为文本调用 Chroma �
 
 ## Agent 上下文
 
-`ai_agent/memory.py` 通过 `api.get_recent_messages` 优先读取 Redis 近期记录，
+`ai_agent/memory/history.py` 通过 `api.get_recent_messages` 优先读取 Redis 近期记录，
 缓存缺失时从 MySQL 回填，按时间整理给模型。
 私聊隔离到聊天对方，群聊读取该群所有成员和机器人的消息，不按发问者拆分；
 不同机器人、群和私聊之间隔离。用户消息带发送者名字及 QQ，机器人回复使用 `assistant`。

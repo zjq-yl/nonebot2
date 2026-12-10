@@ -11,9 +11,9 @@ from nonebot import logger, on_command, require
 from nonebot.adapters.onebot.v11 import Message, MessageEvent
 from nonebot.params import CommandArg
 
-from .life_sleep import clear_sleep_messages
-from .long_term import hold_private_memory
-from .persona_memory import is_admin_private
+from .life.life_sleep import clear_sleep_messages
+from .memory.long_term import hold_private_memory
+from .memory.persona_memory import is_admin_private
 
 require("db_storage")
 
@@ -81,12 +81,12 @@ async def delete_chat(
         if chroma_config.chroma_enabled:
             try:
                 await delete_message_index(scope)
-            except Exception:  # noqa: BLE001 - Report partial deletion and allow retry.
+            except Exception:
                 logger.exception("删除会话向量索引失败: {}", key)
                 failures.append("向量索引")
         try:
             await clear_recent_messages(self_id, kind, target_id)
-        except Exception:  # noqa: BLE001 - Redis errors vary by transport.
+        except Exception:
             logger.exception("删除会话缓存失败: {}", key)
             failures.append("近期缓存")
         try:
@@ -117,7 +117,7 @@ def install_chat_deletion(locks: MutableMapping[str, asyncio.Lock]) -> None:
     async def handle(event: MessageEvent, args: Message = CommandArg()) -> None:
         try:
             reply = await delete_chat(event, args.extract_plain_text(), locks)
-        except Exception:  # noqa: BLE001 - Keep the command responsive on DB errors.
+        except Exception:
             logger.exception("删除聊天记录失败")
             reply = "本地聊天记录删除失败，请检查数据库后重试。"
         await command.finish(reply)

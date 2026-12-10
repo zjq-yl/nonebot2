@@ -25,15 +25,15 @@ from nonebot.adapters.onebot.v11 import (
 from openai import AsyncOpenAI
 from pydantic import BaseModel, ConfigDict
 
-from .config import Config
-from .minimax import reasoning_options
-from .prompts import SYSTEM_SECURITY_BOUNDARY
+from ..config import Config  # noqa: TID252
+from ..minimax import reasoning_options  # noqa: TID252
+from ..prompts import SYSTEM_SECURITY_BOUNDARY  # noqa: TID252
 
 storage = require("db_storage")
 
-from ..db_storage.mysql import long_term_memory as db
-from ..db_storage.redis.messages import invalidate_recent_messages
-from ..db_storage.schemas import ConversationScope
+from ...db_storage.mysql import long_term_memory as db  # noqa: TID252
+from ...db_storage.redis.messages import invalidate_recent_messages  # noqa: TID252
+from ...db_storage.schemas import ConversationScope  # noqa: TID252
 
 config = get_plugin_config(Config)
 _BATCH_SIZE = 30

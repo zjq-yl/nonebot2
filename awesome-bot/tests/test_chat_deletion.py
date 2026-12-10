@@ -36,12 +36,12 @@ def stub(name: str, **exports: object) -> ModuleType:
 
 modules = {
     PACKAGE: package,
-    f"{PACKAGE}.life_sleep": stub(f"{PACKAGE}.life_sleep", clear_sleep_messages=Mock()),
-    f"{PACKAGE}.long_term": stub(
-        f"{PACKAGE}.long_term", hold_private_memory=memory_lock
+    f"{PACKAGE}.life.life_sleep": stub(f"{PACKAGE}.life.life_sleep", clear_sleep_messages=Mock()),
+    f"{PACKAGE}.memory.long_term": stub(
+        f"{PACKAGE}.memory.long_term", hold_private_memory=memory_lock
     ),
-    f"{PACKAGE}.persona_memory": stub(
-        f"{PACKAGE}.persona_memory", is_admin_private=Mock(return_value=True)
+    f"{PACKAGE}.memory.persona_memory": stub(
+        f"{PACKAGE}.memory.persona_memory", is_admin_private=Mock(return_value=True)
     ),
 }
 storage_root = "awesome_bot.plugins.db_storage"

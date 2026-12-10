@@ -15,8 +15,8 @@ from nonebot.adapters.onebot.v11 import (
 )
 from nonebot.adapters.onebot.v11.exception import OneBotV11AdapterException
 
-from .life_sleep import sleeping_for
-from .memory import format_history, format_user_message
+from .life.life_sleep import sleeping_for
+from .memory.history import format_history, format_user_message
 from .minimax import reasoning_options
 from .personality import load_personality
 from .prompts import build_system_prompt
@@ -132,7 +132,7 @@ class PokeChat:
 
         try:
             text = await asyncio.wait_for(self._draft(event), _REPLY_TIMEOUT_SECONDS)
-        except Exception as exc:  # noqa: BLE001 - Optional poke replies can be skipped.
+        except Exception as exc:
             logger.warning("戳一戳聊天生成失败 ({})", type(exc).__name__)
             return
         if text and (group_id is None or not self.group_busy(event.self_id, group_id)):

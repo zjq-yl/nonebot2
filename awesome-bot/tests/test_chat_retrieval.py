@@ -141,7 +141,7 @@ class RetrievalTests(unittest.IsolatedAsyncioTestCase):
         root.__path__ = []
         plugin = types.ModuleType(f"{root.__name__}.ai_agent")
         plugin.__path__ = [str(ROOT.parent / "ai_agent")]
-        long_term = types.ModuleType(f"{plugin.__name__}.long_term")
+        long_term = types.ModuleType(f"{plugin.__name__}.memory.long_term")
         scope = Scope(self_id="888", message_type="private", conversation_id=20)
         long_term.db = types.SimpleNamespace(list_memories=AsyncMock(return_value=[]))
         long_term.private_scope = AsyncMock(return_value=scope)
@@ -169,7 +169,7 @@ class RetrievalTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch("nonebot.require", return_value=storage),
         ):
-            tools = importlib.import_module(f"{plugin.__name__}.tools")
+            tools = importlib.import_module(f"{plugin.__name__}.memory.tools")
             event = PrivateMessageEvent.model_construct(
                 self_id=888, user_id=555, message_id=10
             )

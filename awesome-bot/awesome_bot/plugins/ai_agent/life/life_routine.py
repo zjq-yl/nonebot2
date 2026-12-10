@@ -20,7 +20,7 @@ _DAYS_PER_WEEK = 7
 _FOCUS_STARTS = range(9 * 60, 19 * 60 + 1)
 _MENUS = ("番茄牛腩饭", "鸡丝凉面", "菌菇鸡肉饭", "馄饨", "青菜鸡蛋面", "照烧鸡腿饭")
 _BREAKFASTS = ("豆浆和包子", "鸡蛋三明治", "馄饨", "小米粥和鸡蛋", "饭团和牛奶")
-_PLANS = Path(__file__).resolve().parents[3] / "data" / "xiaoli-life-plans.sqlite3"
+_PLANS = Path(__file__).resolve().parents[4] / "data" / "xiaoli-life-plans.sqlite3"
 
 
 class LifeScheduleConfig(BaseModel):
@@ -80,6 +80,30 @@ def personal_plans(persona_id: str, now: datetime) -> tuple[Activity, ...]:
                 (
                     persona_id,
                     now.date().isoformat(),
+                    (now.date() + timedelta(days=1)).isoformat(),
+                ),
+            )
+        )
+
+
+def personal_plan_records(
+    persona_id: str, now: datetime
+) -> tuple[tuple[str, Activity], ...]:
+    """Return stable plan IDs for replaying Muse writes after a restart."""
+    with closing(_open_plans()) as db:
+        return tuple(
+            (
+                request_id,
+                Activity(
+                    name, datetime.fromisoformat(start), datetime.fromisoformat(end)
+                ),
+            )
+            for request_id, name, start, end in db.execute(
+                "SELECT request_id, name, start, end FROM plans "
+                "WHERE persona=? AND day BETWEEN ? AND ?",
+                (
+                    persona_id,
+                    (now.date() - timedelta(days=1)).isoformat(),
                     (now.date() + timedelta(days=1)).isoformat(),
                 ),
             )

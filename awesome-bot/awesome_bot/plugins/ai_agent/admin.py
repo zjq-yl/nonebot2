@@ -8,9 +8,9 @@ from nonebot.adapters.onebot.v11 import Message, MessageEvent, MessageSegment
 from nonebot.params import CommandArg
 
 from .config import Config
-from .life_project import latest_project_report
-from .persona_memory import config as persona_config
-from .persona_memory import is_admin_private
+from .life.life_project import latest_project_report
+from .memory.persona_memory import config as persona_config
+from .memory.persona_memory import is_admin_private
 from .personality import load_personality, reset_personality
 
 _USAGE = "可用命令：/小黎管理 状态、/小黎管理 风格、/小黎管理 重置风格"

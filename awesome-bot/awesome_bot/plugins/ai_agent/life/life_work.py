@@ -5,7 +5,7 @@ import re
 import sys
 from pathlib import Path
 
-_PROJECT = Path(__file__).resolve().parents[3]
+_PROJECT = Path(__file__).resolve().parents[4]
 _WORK_CHECKS = (
     "test_chat_replies.py",
     "test_chat_retrieval.py",

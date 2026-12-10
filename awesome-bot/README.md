@@ -168,6 +168,12 @@ NoneBot 使用已有的 `MUSE_API_URL` 和 `MUSE_API_TOKEN`。重启 NoneBot 后
 
 旧经历从 Skill 的参考资料中读取。新增经历保存在 Muse 的 `data/api/persona-memory.sqlite3`，按机器人账号保存。名单内的好友私聊可以查询生活记忆。通过聊天追加生活经历需要同时是管理员，并在名单内以好友私聊发消息。实际 QQ 聊天历史和对方提过的事继续按原会话查询。
 
+Muse 完成人物事件 v1 接口与旧经历迁移后，可同时设置 `MUSE_AUTO_LIFE_ENABLED=true`、`MUSE_LIFE_EVENTS_ENABLED=true`。Bot 会通过 `/v1/personas/xiaoli/{persona_id}/events` 按稳定事件 ID 推进用餐、睡眠和个人安排的 `planned`、`ongoing`、`done` 状态；Muse 负责将进程写入人物 Skill，并立即提供最新版本。新接口未就绪时保持 `MUSE_LIFE_EVENTS_ENABLED=false`，现有生活记忆流程照常使用。聊天事实和其他人的画像仍保存在 Bot 数据库。复杂的好友私聊可按需调用规划智能体；规划结果不会自动执行外部操作。
+
+启用新版人物事件后，群里明确问到小黎可公开的生活经历时，Bot 可以查询 `visibility=public` 的事件；私人安排和他人画像仍不进入群聊回复。
+
+回复总控仍在 `ai_agent/agent.py`，负责意图、接话对象、权限与最终发送。记忆智能体的入口在 `memory/agent.py`，复用现有 `memory/long_term.py` 的私聊记忆提炼和 `group_chat/people.py` 的群内人物画像；小黎自身事件通过 `memory/muse_life.py` 交给 Muse。`planning_agent.py` 只在需要多步骤安排的私聊中按需规划，并可读取 Muse 已注册的任务 Skill；普通聊天、群聊和限时必答路径不增加这次规划调用。
+
 `MUSE_AUTO_LIFE_ENABLED=true` 时，小黎按北京时间推进生活。她是 Agent 开发程序员，公司业务保密。工作日 09:00–18:00，12:00–13:00 午休。按周轮换项目工作、处理杂事和当天无任务三种负荷。项目工作日收尾前会实际运行一组本仓库的本地回归用例。
 
 无公司任务的工作日下午、周三晚和周六下午会给自己的本地资料助手留时间。原型使用公开的 Agent 文档资料，能给出有出处的简短答案，也能在资料不足时提示补充问题。运行结果写到 `data/xiaoli-personal-project`，管理员在好友私聊发 `/项目进展` 可以查看最近的公开演示。

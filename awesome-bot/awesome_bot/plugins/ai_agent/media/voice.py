@@ -14,7 +14,7 @@ from nonebot.adapters.onebot.v11.exception import OneBotV11AdapterException
 from openai import APIError, AsyncOpenAI
 from pydantic import Field, SecretStr
 
-from .minimax import MiniMaxConfig
+from ..minimax import MiniMaxConfig  # noqa: TID252
 
 VOICE_COMMAND = "/语音"
 _VOICE_INVITATION = re.compile(

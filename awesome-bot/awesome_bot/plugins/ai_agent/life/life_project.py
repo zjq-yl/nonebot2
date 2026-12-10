@@ -5,7 +5,7 @@ from datetime import date
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-_PROJECT_DATA = Path(__file__).resolve().parents[3] / "data" / "xiaoli-personal-project"
+_PROJECT_DATA = Path(__file__).resolve().parents[4] / "data" / "xiaoli-personal-project"
 _CARDS = (
     (
         ("工具调用", "参数", "tool calling", "schema"),

@@ -15,7 +15,7 @@ from test_chat_clock import PROMPTS
 
 MODULE = (
     Path(__file__).resolve().parents[1]
-    / "awesome_bot/plugins/ai_agent/persona_memory.py"
+    / "awesome_bot/plugins/ai_agent/memory/persona_memory.py"
 )
 
 
