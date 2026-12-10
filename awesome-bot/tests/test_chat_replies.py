@@ -113,7 +113,11 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                     await agent._reply_directly(bot, [event], {}, "private:555")
 
                 complete.assert_awaited_once()
-                [tool] = complete.await_args.kwargs["tools"]
+                tool = next(
+                    item
+                    for item in complete.await_args.kwargs["tools"]
+                    if item["function"]["name"] == agent.STICKER_TOOL_NAME
+                )
                 self.assertIn("meme_praise", tool["function"]["description"])
                 bot.send.assert_awaited_once()
                 self.assertEqual(
@@ -157,14 +161,14 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         self,
     ) -> None:
         question = Message("能帮我看看这段话吗")
-        fields = dict(
-            self_id=123,
-            user_id=555,
-            message_id=221970826,
-            time=int(time()),
-            message=question,
-            original_message=question,
-        )
+        fields = {
+            "self_id": 123,
+            "user_id": 555,
+            "message_id": 221970826,
+            "time": int(time()),
+            "message": question,
+            "original_message": question,
+        }
         metadata_reply = '{"消息ID": 221970826} 来了来了，别催'
         for event, key in (
             (PrivateMessageEvent.model_construct(**fields), "private:555"),
@@ -361,7 +365,9 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         topic = group_reply.GroupTopic()
         bot = Mock()
 
-        async def decide(_bot, batch, **_kwargs):
+        async def decide(
+            _bot: Bot, batch: list[GroupMessageEvent], **_kwargs: object
+        ) -> group_reply.GroupTopicReply | None:
             if answer in batch:
                 return None
             topic.add(answer)

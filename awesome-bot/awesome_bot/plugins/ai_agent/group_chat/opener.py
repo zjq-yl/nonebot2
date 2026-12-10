@@ -14,7 +14,7 @@ from nonebot.message import event_preprocessor
 from openai import APIError, AsyncOpenAI
 
 from ..config import Config
-from ..life_routine import busy_focus_end
+from ..life_routine import busy_focus_end, sleeping_until
 from ..memory import load_history
 from ..minimax import reasoning_options
 from ..persona_memory import BEIJING_TIME
@@ -55,6 +55,8 @@ class GroupOpener:
     async def observe(self, event: GroupMessageEvent) -> None:
         if self._closed or event.user_id == event.self_id:
             return
+        if sleeping_until(str(event.self_id), datetime.now(BEIJING_TIME)):
+            return
         key = (str(event.self_id), event.group_id)
         if key in self._cooling_down:
             return
@@ -83,7 +85,9 @@ class GroupOpener:
                     await asyncio.sleep(remaining)
                     continue
                 event = window.latest
-                if not isinstance(get_bots().get(key[0]), Bot):
+                if not isinstance(get_bots().get(key[0]), Bot) or sleeping_until(
+                    key[0], datetime.now(BEIJING_TIME)
+                ):
                     return
                 if group_message_audience(event) != "open":
                     return
@@ -104,7 +108,9 @@ class GroupOpener:
                     # 生成期间有人继续发言，从新的最后发言重新等静默。
                     continue
                 bot = get_bots().get(key[0])
-                if text and isinstance(bot, Bot):
+                if text and isinstance(bot, Bot) and not sleeping_until(
+                    key[0], datetime.now(BEIJING_TIME)
+                ):
                     await asyncio.wait_for(
                         bot.send_group_msg(
                             group_id=key[1],

@@ -4,11 +4,12 @@ import hashlib
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, time, timedelta, tzinfo
 from functools import lru_cache
 from pathlib import Path
 from random import Random
 
+from nonebot import get_driver, get_plugin_config
 from pydantic import BaseModel, ConfigDict, Field
 
 from .work_schedule import personal_project_time
@@ -18,7 +19,30 @@ _FOCUS_DAYS_PER_WEEK = 3
 _DAYS_PER_WEEK = 7
 _FOCUS_STARTS = range(9 * 60, 19 * 60 + 1)
 _MENUS = ("番茄牛腩饭", "鸡丝凉面", "菌菇鸡肉饭", "馄饨", "青菜鸡蛋面", "照烧鸡腿饭")
+_BREAKFASTS = ("豆浆和包子", "鸡蛋三明治", "馄饨", "小米粥和鸡蛋", "饭团和牛奶")
 _PLANS = Path(__file__).resolve().parents[3] / "data" / "xiaoli-life-plans.sqlite3"
+
+
+class LifeScheduleConfig(BaseModel):
+    life_sleep_enabled: bool = True
+    life_breakfast_time: time = time(9)
+    life_lunch_time: time = time(12)
+    life_dinner_time: time = time(18)
+    life_meal_window_minutes: int = Field(default=35, ge=0, le=120)
+    life_meal_duration_minutes: int = Field(default=30, ge=10, le=90)
+    life_meal_duration_variation_minutes: int = Field(default=10, ge=0, le=30)
+    life_sleep_time: time = time(0)
+    life_wake_time: time = time(7)
+    life_sleep_window_minutes: int = Field(default=25, ge=0, le=90)
+
+
+try:
+    get_driver()
+except ValueError:
+    # Isolated tests can import the pure scheduling functions before NoneBot starts.
+    schedule_config = LifeScheduleConfig()
+else:
+    schedule_config = get_plugin_config(LifeScheduleConfig)
 
 
 class PersonalPlan(BaseModel):
@@ -153,20 +177,66 @@ class Meal:
         return f"{self.name}吃的{self.dish}，大约{self.finished:%H:%M}吃完。"
 
 
-def meals_for(persona_id: str, now: datetime) -> tuple[Meal, Meal]:
-    # Each role day has one decision whose state can be reconstructed after restart.
-    seed = hashlib.sha256(f"{persona_id}:{now.date().isoformat()}".encode()).digest()
+def _daily_rng(persona_id: str, day: date, kind: str) -> Random:
+    digest = hashlib.sha256(f"{persona_id}:{day.isoformat()}:{kind}".encode()).digest()
+    return Random(int.from_bytes(digest))
+
+
+def meals_for(persona_id: str, now: datetime) -> tuple[Meal, ...]:
+    """Rebuild the same three meals for a persona day after any restart."""
+    settings = schedule_config
     meals = []
-    for index, name in enumerate(("午饭", "晚饭")):
-        order = now.replace(
-            hour=(11, 18)[index], minute=(0, 5)[index], second=0, microsecond=0
+    centers = (
+        ("早饭", settings.life_breakfast_time, _BREAKFASTS),
+        ("午饭", settings.life_lunch_time, _MENUS),
+        ("晚饭", settings.life_dinner_time, _MENUS),
+    )
+    for name, center_time, menu in centers:
+        rng = _daily_rng(persona_id, now.date(), name)
+        center = datetime.combine(now.date(), center_time, now.tzinfo)
+        arrived = center + timedelta(
+            minutes=rng.randint(
+                -settings.life_meal_window_minutes, settings.life_meal_window_minutes
+            )
         )
-        expected = order + timedelta(minutes=(60, 40)[index])
-        arrived = expected + timedelta(minutes=(0, 10, 20, 30)[seed[index] % 4])
-        finished = arrived + timedelta(minutes=15 + 5 * (seed[index + 2] % 3))
-        dish = _MENUS[seed[index + 4] % len(_MENUS)] if seed[index + 6] % 15 else ""
-        meals.append(Meal(name, dish, order, expected, arrived, finished))
-    return meals[0], meals[1]
+        lead = rng.randint(20, 45)
+        ordered = arrived - timedelta(minutes=lead)
+        expected = ordered + timedelta(minutes=30)
+        duration = max(
+            10,
+            settings.life_meal_duration_minutes
+            + rng.randint(
+                -settings.life_meal_duration_variation_minutes,
+                settings.life_meal_duration_variation_minutes,
+            ),
+        )
+        finished = arrived + timedelta(minutes=duration)
+        meals.append(Meal(name, rng.choice(menu), ordered, expected, arrived, finished))
+    return tuple(meals)
+
+
+def sleep_window(persona_id: str, wake_day: date, zone: tzinfo | None) -> Activity:
+    """One nightly interval, keyed by the date on which Xiaoli wakes."""
+    settings = schedule_config
+    rng = _daily_rng(persona_id, wake_day, "睡觉")
+    start = datetime.combine(wake_day, settings.life_sleep_time, zone)
+    end = datetime.combine(wake_day, settings.life_wake_time, zone)
+    if start >= end:
+        start -= timedelta(days=1)
+    jitter = settings.life_sleep_window_minutes
+    start += timedelta(minutes=rng.randint(-jitter, jitter))
+    end += timedelta(minutes=rng.randint(-jitter, jitter))
+    return Activity("睡觉", start, end)
+
+
+def sleeping_until(persona_id: str, now: datetime) -> datetime | None:
+    if not schedule_config.life_sleep_enabled:
+        return None
+    for day in (now.date(), now.date() + timedelta(days=1)):
+        window = sleep_window(persona_id, day, now.tzinfo)
+        if window.start <= now < window.end:
+            return window.end
+    return None
 
 
 @lru_cache(maxsize=128)
@@ -177,19 +247,27 @@ def _weekly_focus_starts(persona_id: str, monday: date) -> dict[int, timedelta]:
 
 
 def busy_focus_end(persona_id: str, now: datetime) -> datetime | None:
+    window = focus_window(persona_id, now)
+    return (
+        window.end if window is not None and window.start <= now < window.end else None
+    )
+
+
+def focus_window(persona_id: str, now: datetime) -> Activity | None:
     weekday = now.weekday()
     monday = now.date() - timedelta(days=weekday)
     offset = _weekly_focus_starts(persona_id, monday).get(weekday)
     if offset is None:
         return None
     start = datetime.combine(now.date(), time.min, tzinfo=now.tzinfo) + offset
-    end = start + _FOCUS_DURATION
-    return end if start <= now < end else None
+    return Activity("忙手头的事", start, start + _FOCUS_DURATION)
 
 
 def busy_reason(
     persona_id: str, now: datetime, plans: tuple[Activity, ...] = ()
 ) -> str:
+    if sleeping_until(persona_id, now):
+        return "在睡觉"
     if busy_focus_end(persona_id, now):
         return "在忙手头的事"
     if any(

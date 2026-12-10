@@ -25,9 +25,12 @@ from .life_routine import (
     PersonalPlan,
     find_personal_plan,
     meal_context,
+    meals_for,
     personal_plans,
     reserve_personal_plan,
+    sleeping_until,
 )
+from .life_time import life_time_snapshot
 from .life_work import run_work_check
 from .minimax import reasoning_options
 from .persona_memory import BEIJING_TIME, TOPICS, config, is_admin_private, request_life
@@ -55,6 +58,7 @@ _DAILY_INSTRUCTIONS = """\
 准备做的事情写 planned。角色生活里已有具体进展或结果才写 done。
 没有结果时可以留白或写明延期。
 做饭、工作、学习、休息和自己的项目都要花时间，避免在同一时段答应几件事。
+记录有明确时段的安排或经历时，写明北京时间的日期、开始、结束、持续时长及期间的活动。时间没有依据时留白，不补造。
 只知道日程开始或结束时，说到计划即可。只有程序给出真实结果时，才描述执行成果。
 这里的内容只涉及小黎自己。真实 QQ 联系人和他们的画像、账号、外部操作都不属于这条记录。
 有值得写的内容时，只输出 JSON 对象，字段为 title、content、topics、state。
@@ -143,7 +147,8 @@ async def _save_plan(
         title=activity.name,
         content=(
             f"我安排了{activity.start:%m月%d日 %H:%M}到{activity.end:%H:%M}，"
-            f"准备{activity.name}。"
+            f"共{int((activity.end - activity.start).total_seconds() // 60)}分钟，"
+            f"这段时间准备{activity.name}。"
         ),
         topics=["日常"],
         state="planned",
@@ -157,6 +162,37 @@ async def _save_entry(persona_id: str, day: date, key: str, entry: DailyEntry) -
         "",
         {**entry.model_dump(), "on_date": day.isoformat(), "request_id": key},
     )
+
+
+async def sync_completed_meals(persona_id: str, now: datetime) -> None:
+    """Keep the role's completed daily meals in Muse with stable request IDs."""
+    now = now.astimezone(BEIJING_TIME)
+    if sleeping_until(persona_id, now):
+        return
+    for meal in meals_for(persona_id, now):
+        if not meal.dish or now < meal.finished:
+            continue
+        key = f"meal-{now.date().isoformat()}-{meal.name}"
+        previous = await request_life(persona_id, "/search", {"request_id": key})
+        if previous["memories"]:
+            continue
+        duration = int((meal.finished - meal.arrived).total_seconds() // 60)
+        await _save_entry(
+            persona_id,
+            now.date(),
+            key,
+            DailyEntry(
+                title=f"{now:%m月%d日}{meal.name} · {meal.dish}",
+                content=(
+                    f"{now:%Y年%m月%d日}{meal.name}点了{meal.dish}，"
+                    f"{meal.ordered:%H:%M}点餐，{meal.arrived:%H:%M}送到，"
+                    f"{meal.arrived:%H:%M}至{meal.finished:%H:%M}吃饭，"
+                    f"持续{duration}分钟，{meal.finished:%H:%M}吃完。"
+                ),
+                topics=["日常"],
+                state="done",
+            ),
+        )
 
 
 async def _book_entry(
@@ -237,6 +273,9 @@ async def _draft_decision(
             f"{activity.start:%m-%d %H:%M}到{activity.end:%H:%M}，{activity.name}"
             for activity in plans
         ]
+    reference["北京时间与活动时段"] = life_time_snapshot(
+        persona_id, now, trusted=True, plans=plans
+    )
     prompt = (
         f"{SYSTEM_SECURITY_BOUNDARY}\n\n{build_persona_context(today)}\n\n"
         f"当前北京时间是 {current_time}。"
@@ -380,6 +419,7 @@ def install_life_schedule(client: AsyncOpenAI, model: str) -> None:
 
     async def advance_connected(persona_id: str, now: datetime) -> None:
         try:
+            await sync_completed_meals(persona_id, now)
             if personal_project_time(now):
                 await asyncio.to_thread(run_personal_project, persona_id, now.date())
             await advance_life(persona_id, now, client, model)

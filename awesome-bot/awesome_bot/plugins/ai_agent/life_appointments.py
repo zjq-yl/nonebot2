@@ -28,7 +28,9 @@ from .life_routine import (
     busy_reason,
     next_free_time,
     personal_plans,
+    sleeping_until,
 )
+from .life_sleep import sleeping_for
 from .persona_memory import BEIJING_TIME, config, is_admin_message, is_admin_private
 from .short_reply import draft_short_reply
 
@@ -320,6 +322,7 @@ def _private_friend(event: PrivateMessageEvent) -> bool:
         isinstance(event, PrivateMessageEvent)
         and event.sub_type == "friend"
         and event.self_id != event.user_id
+        and not sleeping_for(event)
     )
 
 
@@ -354,9 +357,12 @@ async def _handle_availability(
 
 
 async def _contact_due(client: AsyncOpenAI | None = None, model: str = "") -> None:
-    now = int(datetime.now(BEIJING_TIME).timestamp())
+    current = datetime.now(BEIJING_TIME)
+    now = int(current.timestamp())
     for adapter_bot in get_bots().values():
         if not isinstance(adapter_bot, Bot):
+            continue
+        if sleeping_until(str(adapter_bot.self_id), current):
             continue
         try:
             bot = int(adapter_bot.self_id)

@@ -15,6 +15,7 @@ from nonebot.adapters.onebot.v11 import (
 )
 from nonebot.adapters.onebot.v11.exception import OneBotV11AdapterException
 
+from .life_sleep import sleeping_for
 from .memory import format_history, format_user_message
 from .minimax import reasoning_options
 from .personality import load_personality
@@ -38,12 +39,15 @@ _recent_pokes: set[tuple[int, int | None, int]] = set()
 
 
 def _poke_notice_to_me(event: PokeNotifyEvent) -> bool:
-    return event.is_tome()
+    return event.is_tome() and not sleeping_for(event)
 
 
 def _private_poke_message(event: PrivateMessageEvent) -> bool:
     return bool(
-        event.sub_type == "friend" and event.message and event.message[0].type == "poke"
+        event.sub_type == "friend"
+        and event.message
+        and event.message[0].type == "poke"
+        and not sleeping_for(event)
     )
 
 
@@ -118,6 +122,8 @@ class PokeChat:
     ) -> None:
         if event.user_id <= 0 or event.user_id == event.self_id:
             return
+        if sleeping_for(event):
+            return
         group_id = getattr(event, "group_id", None) or None
         if group_id is not None and self.group_busy(event.self_id, group_id):
             return
@@ -137,6 +143,8 @@ async def _poke_sender(
     bot: Bot,
     event: PokeNotifyEvent | GroupMessageEvent | PrivateMessageEvent,
 ) -> bool | None:
+    if sleeping_for(event):
+        return None
     user_id = event.user_id
     if user_id <= 0 or user_id == event.self_id:
         return None
@@ -204,6 +212,7 @@ def install_poke_handlers(
     on_command(
         "戳我",
         aliases={"戳一戳"},
+        rule=lambda event: not sleeping_for(event),
         priority=8,
         block=True,
         handlers=[poke_command],

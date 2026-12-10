@@ -26,6 +26,7 @@ modules.__path__ = [
 sys.modules[PACKAGE] = modules
 with patch("nonebot.get_plugin_config", side_effect=lambda model: model()):
     daily_life = importlib.import_module(f"{PACKAGE}.daily_life")
+    life_time = importlib.import_module(f"{PACKAGE}.life_time")
     routine = importlib.import_module(f"{PACKAGE}.life_routine")
     appointments = importlib.import_module(f"{PACKAGE}.life_appointments")
     reading = importlib.import_module(f"{PACKAGE}.life_reading")
@@ -82,7 +83,12 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
 
         create.assert_awaited_once()
         reference = json.loads(create.await_args.kwargs["messages"][1]["content"])
-        self.assertEqual(reference, {"今天的角色记录": [], "近期的角色记录": []})
+        self.assertEqual(reference["今天的角色记录"], [])
+        self.assertEqual(reference["近期的角色记录"], [])
+        self.assertEqual(
+            reference["北京时间与活动时段"]["now"],
+            "2026-12-07T09:00:00+08:00",
+        )
         self.assertEqual(
             stores,
             [
@@ -213,7 +219,7 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
 
     def test_meal_reaches_waiting_eating_and_finished_in_order(self) -> None:
         today = datetime(2026, 12, 8, tzinfo=daily_life.BEIJING_TIME)
-        lunches = (routine.meals_for(str(bot), today)[0] for bot in range(50))
+        lunches = (routine.meals_for(str(bot), today)[1] for bot in range(50))
         lunch = next(
             meal for meal in lunches if meal.dish and meal.arrived > meal.expected
         )
@@ -456,6 +462,74 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
             routine.next_free_time("1001", occupied, plans),
             start + timedelta(minutes=45),
         )
+
+    def test_time_snapshot_covers_work_meals_plans_and_public_scope(self) -> None:
+        day = datetime(2026, 12, 7, 12, tzinfo=daily_life.BEIJING_TIME)
+        lunch = routine.meals_for("1001", day)[1]
+        plan_start = day.replace(hour=20)
+        plan = routine.Activity(
+            "整理笔记", plan_start, plan_start + timedelta(minutes=45)
+        )
+        at_lunch = lunch.arrived + timedelta(minutes=5)
+        private = life_time.life_time_snapshot(
+            "1001", at_lunch, trusted=True, plans=(plan,)
+        )
+        public = life_time.life_time_snapshot(
+            "1001", at_lunch, trusted=False, plans=(plan,)
+        )
+        self.assertEqual(private["meals"], public["meals"])
+        self.assertEqual(private["meals"][1]["state"], "eating")
+        self.assertEqual(private["current_activity"]["elapsed_minutes"], 5)
+        self.assertEqual(private["personal_plans"][0]["duration_minutes"], 45)
+        self.assertEqual(public["personal_plans"], [])
+        self.assertNotIn("整理笔记", json.dumps(public, ensure_ascii=False))
+        self.assertIsNone(private["meals"][1]["finished_at"])
+        after_lunch = life_time.life_time_snapshot(
+            "1001", lunch.finished + timedelta(minutes=70), trusted=False
+        )
+        self.assertEqual(after_lunch["meals"][1]["minutes_since_finished"], 70)
+        during_plan = life_time.life_time_snapshot(
+            "1001", plan_start + timedelta(minutes=10), trusted=False, plans=(plan,)
+        )
+        self.assertNotIn("整理笔记", json.dumps(during_plan, ensure_ascii=False))
+        self.assertNotIn("20:45", json.dumps(during_plan, ensure_ascii=False))
+        work = life_time.life_time_snapshot("1001", day.replace(hour=10), trusted=False)
+        self.assertEqual(work["current_activity"]["activity"], "上午工作")
+
+    def test_time_calculation_requires_valid_interval(self) -> None:
+        now = datetime(2026, 12, 7, 14, tzinfo=daily_life.BEIJING_TIME)
+        result = life_time.calculate_interval(
+            "2026-12-07T12:00:00+08:00", "2026-12-07T13:00:00+08:00", now
+        )
+        self.assertEqual(result["duration_minutes"], 60)
+        self.assertEqual(result["elapsed_minutes"], 60)
+        with self.assertRaises(ValueError):
+            life_time.calculate_interval("2026-12-07T12:00", "2026-12-07T13:00", now)
+
+    async def test_completed_meal_is_saved_once_with_times(self) -> None:
+        day = datetime(2026, 12, 7, 12, tzinfo=daily_life.BEIJING_TIME)
+        lunch = routine.meals_for("1001", day)[1]
+        saved: dict[str, dict] = {}
+
+        async def request(_persona: str, suffix: str, payload: dict) -> dict:
+            key = payload["request_id"]
+            if suffix == "/search":
+                return {"memories": [saved[key]] if key in saved else []}
+            saved[key] = payload
+            return {"memory": payload}
+
+        with patch.object(daily_life, "request_life", side_effect=request):
+            await daily_life.sync_completed_meals(
+                "1001", lunch.finished + timedelta(minutes=1)
+            )
+            await daily_life.sync_completed_meals(
+                "1001", lunch.finished + timedelta(minutes=2)
+            )
+        self.assertEqual(len(saved), 2)
+        entry = saved["meal-2026-12-07-午饭"]
+        self.assertEqual(entry["state"], "done")
+        self.assertIn(lunch.dish, entry["content"])
+        self.assertIn(f"{lunch.finished:%H:%M}", entry["content"])
 
     def test_personal_project_report_has_real_citations_and_abstention(self) -> None:
         report = project.run_personal_project("1001", date(2026, 12, 8))

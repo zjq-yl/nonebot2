@@ -60,6 +60,14 @@ from .group_chat.reply import (
 from .image_ocr import attached_images, collect_image_text
 from .life_appointments import ADMIN_BUSY_REPLY_KEY, FOCUS_WINDOW_KEY, URGENT_CALL_KEY
 from .life_routine import busy_reason, meal_context, personal_plans
+from .life_sleep import install_sleep_wake, remember_sleep_message, sleeping_for
+from .life_time import (
+    TIME_TOOL,
+    TIME_TOOL_NAME,
+    calculate_interval,
+    current_life_time,
+    life_time_snapshot,
+)
 from .long_term import queue_private_messages
 from .memory import format_user_message, load_history
 from .minimax import reasoning_options
@@ -124,6 +132,7 @@ group_people = GroupPeople(client, config.chat_model)
 if client is not None:
     group_people.install()
     install_life_schedule(client, config.chat_model)
+    install_sleep_wake(client, config.chat_model)
     if config.group_proactive_reply_enabled:
         install_group_openers(config, client)
 # 同一群或私聊串行回答，成功发送及保存后，下个问题才能继续读取历史。
@@ -314,8 +323,20 @@ def _urgent_call_marked(state: T_State) -> bool:
     return bool(state.get(URGENT_CALL_KEY))
 
 
+sleeping_messages = on_message(
+    rule=lambda event: bool(sleeping_for(event)), priority=1, block=True
+)
 urgent_call = on_message(rule=_urgent_call_marked, priority=5, block=True)
 chat = on_message(rule=_should_answer, priority=99, block=True)
+
+
+@sleeping_messages.handle()
+async def hold_sleeping_message(event: MessageEvent) -> None:
+    if isinstance(event, PrivateMessageEvent) or (
+        isinstance(event, GroupMessageEvent) and _is_directed_group_message(event)
+    ):
+        if wake_at := sleeping_for(event):
+            await remember_sleep_message(event, wake_at)
 
 
 @dataclass
@@ -363,6 +384,26 @@ async def _call_tool(
     logger.info("模型请求调用工具：{}", name)
     if name == WEB_SEARCH_NAME:
         return await search_web(config, arguments.get("query")), None
+    if name == TIME_TOOL_NAME:
+        if set(arguments) - {"start_at", "end_at"}:
+            return '{"error":"时间工具参数无效"}', None
+        now = beijing_datetime(time())
+        snapshot = await asyncio.to_thread(
+            current_life_time,
+            str(event.self_id),
+            now,
+            trusted=can_share_personal_details(event),
+        )
+        if arguments:
+            start_at, end_at = arguments.get("start_at"), arguments.get("end_at")
+            if isinstance(start_at, str) and isinstance(end_at, str):
+                try:
+                    snapshot["calculation"] = calculate_interval(start_at, end_at, now)
+                except ValueError:
+                    snapshot["calculation_error"] = "起止时间须带时区且按先后顺序填写"
+            else:
+                snapshot["calculation_error"] = "计算时长需要两个带时区的时间"
+        return json.dumps(snapshot, ensure_ascii=False), None
     if name == "search_memory":
         query = arguments.get("query")
         if not isinstance(query, str) or not query.strip():
@@ -401,7 +442,7 @@ async def _answer(
     """让模型根据实际工具结果作答，待 @ 的成员和表情留给发送阶段。"""
     if client is None:
         return None, [], None
-    tools = list(TOOLS)
+    tools = [*TOOLS, TIME_TOOL]
     if web_search_available(config):
         tools.append(WEB_SEARCH_TOOL)
     tools.extend(available_persona_tools(event))
@@ -471,7 +512,9 @@ async def _answer(
             return reply.content, mentions, sticker
         # 角色经历可先查再追加，普通聊天检索仍用一次工具回合。
         follow_up = (
-            turn == 0 and "recall_life" in called and "remember_life" not in called
+            turn == 0
+            and ("recall_life" in called or TIME_TOOL_NAME in called)
+            and "remember_life" not in called
         )
         may_choose_sticker = (
             turn == 0
@@ -682,22 +725,23 @@ async def _reply_to_messages(
     personality = await load_personality(event.self_id)
     now = time()
     trusted = can_share_personal_details(event)
+    local = beijing_datetime(now)
+    persona_id = str(event.self_id)
+    try:
+        plans = await asyncio.to_thread(personal_plans, persona_id, local)
+    except sqlite3.Error:
+        plans = ()
     if persona_config.muse_auto_life_enabled:
-        local = beijing_datetime(now)
-        persona_id = str(event.self_id)
-        try:
-            plans = await asyncio.to_thread(personal_plans, persona_id, local)
-        except sqlite3.Error:
-            plans = ()
         reason = busy_reason(persona_id, local, plans)
         routine = (
             f"当前活动：{reason if trusted else '手头有事'}。"
             if reason
             else "现在有空聊天。"
         )
-        if isinstance(event, PrivateMessageEvent) and event.sub_type == "friend":
-            routine += meal_context(persona_id, local)
+        routine += meal_context(persona_id, local)
         lines.insert(0, f"[生活状态资料] {routine}")
+    timeline = life_time_snapshot(persona_id, local, trusted=trusted, plans=plans)
+    lines.insert(0, f"[北京时间与活动时段] {json.dumps(timeline, ensure_ascii=False)}")
     prompt = build_system_prompt(
         now,
         trusted_private=trusted,
@@ -1002,6 +1046,8 @@ async def _send_reply(
 ) -> bool:
     sent = False
     for index, message in enumerate(messages):
+        if sleeping_for(event):
+            return sent
         if sent:
             delay = _followup_delay(message, deadline, len(messages) - index)
             await asyncio.sleep(delay)
@@ -1310,6 +1356,8 @@ async def _ask_group_caller(
     text: str,
     deadline: float | None,
 ) -> None:
+    if sleeping_for(event):
+        return
     options = {}
     if deadline is not None:
         remaining = _remaining(deadline)
@@ -1366,6 +1414,9 @@ async def _reply_directly(
             )
             if draft is None:
                 return
+            if wake_at := sleeping_for(latest):
+                await remember_sleep_message(latest, wake_at)
+                return
             text, mentions, speak, sticker = draft
             if isinstance(latest, GroupMessageEvent) and (
                 text.startswith(_ASK_CALLER_PREFIX) or group_call_only(latest)
@@ -1405,6 +1456,9 @@ async def _reply_directly(
 
 @urgent_call.handle()
 async def reply_to_urgent_call(bot: Bot, event: MessageEvent, state: T_State) -> None:
+    if wake_at := sleeping_for(event):
+        await remember_sleep_message(event, wake_at)
+        return
     if isinstance(event, GroupMessageEvent):
         key = f"{event.self_id}:group:{event.group_id}"
         with _group_request(key):
@@ -1419,6 +1473,12 @@ async def reply_to_urgent_call(bot: Bot, event: MessageEvent, state: T_State) ->
 @chat.handle()
 async def handle_chat(bot: Bot, event: MessageEvent, state: T_State) -> None:
     if str(event.user_id) == str(event.self_id):
+        return
+    if wake_at := sleeping_for(event):
+        if isinstance(event, PrivateMessageEvent) or (
+            isinstance(event, GroupMessageEvent) and _is_directed_group_message(event)
+        ):
+            await remember_sleep_message(event, wake_at)
         return
     if isinstance(event, PrivateMessageEvent):
         key = f"{event.self_id}:private:{event.user_id}"
