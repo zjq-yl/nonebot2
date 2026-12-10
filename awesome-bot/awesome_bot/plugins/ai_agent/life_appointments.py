@@ -21,7 +21,7 @@ from nonebot.message import event_preprocessor
 from nonebot.typing import T_State
 from openai import AsyncOpenAI
 
-from .group_reply import mentions_bot
+from .group_chat.reply import mentions_bot
 from .life_routine import (
     Activity,
     busy_focus_end,

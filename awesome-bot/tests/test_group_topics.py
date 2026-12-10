@@ -9,7 +9,8 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment
 
 SOURCE = (
-    Path(__file__).resolve().parents[1] / "awesome_bot/plugins/ai_agent/group_reply.py"
+    Path(__file__).resolve().parents[1]
+    / "awesome_bot/plugins/ai_agent/group_chat/reply.py"
 )
 SPEC = spec_from_file_location("_group_topics_subject", SOURCE)
 assert SPEC is not None and SPEC.loader is not None

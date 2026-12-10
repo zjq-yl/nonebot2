@@ -30,10 +30,15 @@ from openai.types.chat import ChatCompletionMessageParam
 
 from .config import Config
 from .daily_life import install_life_schedule
-from .group_bridge import install_group_bridge
-from .group_opener import install_group_openers
-from .group_people import GroupPeople, named_addressee, names_in_text, normalize_name
-from .group_reply import (
+from .group_chat.bridge import install_group_bridge
+from .group_chat.opener import install_group_openers
+from .group_chat.people import (
+    GroupPeople,
+    named_addressee,
+    names_in_text,
+    normalize_name,
+)
+from .group_chat.reply import (
     GROUP_CALL_INTENT,
     GROUP_TOPIC_PROMPT,
     MENTION_TOOL,

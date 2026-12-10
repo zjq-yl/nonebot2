@@ -20,7 +20,7 @@ memory.load_history = AsyncMock(return_value=[])
 sys.modules[PACKAGE] = package
 sys.modules[memory.__name__] = memory
 with patch("nonebot.get_plugin_config", side_effect=lambda model: model()):
-    group_opener = importlib.import_module(f"{PACKAGE}.group_opener")
+    group_opener = importlib.import_module(f"{PACKAGE}.group_chat.opener")
 
 
 def group_event(message_id: int, *, sender: int = 555) -> GroupMessageEvent:

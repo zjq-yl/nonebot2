@@ -25,9 +25,12 @@ package.__path__ = [
     str(Path(__file__).resolve().parents[1] / "awesome_bot/plugins/ai_agent")
 ]
 modules = {PACKAGE: package}
+group_package = ModuleType(f"{PACKAGE}.group_chat")
+group_package.__path__ = [str(Path(package.__path__[0]) / "group_chat")]
+modules[group_package.__name__] = group_package
 for name, exports in {
     "daily_life": {"install_life_schedule": Mock()},
-    "group_bridge": {"install_group_bridge": Mock()},
+    "group_chat.bridge": {"install_group_bridge": Mock()},
     "long_term": {"queue_private_messages": Mock()},
     "memory": {"load_history": AsyncMock(), "format_user_message": Mock()},
     "poke": {"install_poke_handlers": Mock()},
@@ -45,7 +48,7 @@ with (
 ):
     agent = importlib.import_module(f"{PACKAGE}.agent")
     meme_reply = importlib.import_module(f"{PACKAGE}.meme_reply")
-    group_reply = importlib.import_module(f"{PACKAGE}.group_reply")
+    group_reply = importlib.import_module(f"{PACKAGE}.group_chat.reply")
 
 BURST = "<QQ_SPLIT>\n你这也太拼了\n先吃点东西吧"
 

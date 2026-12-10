@@ -31,7 +31,7 @@ with (
     ),
     patch("nonebot.require", return_value=SimpleNamespace(api=SimpleNamespace())),
 ):
-    bridge_module = importlib.import_module(f"{PACKAGE}.group_bridge")
+    bridge_module = importlib.import_module(f"{PACKAGE}.group_chat.bridge")
     settings_module = importlib.import_module(f"{PACKAGE}.config")
 
 

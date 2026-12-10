@@ -17,18 +17,18 @@ from nonebot.matcher import Matcher  # noqa: TC002 - NoneBot resolves handler an
 from nonebot.params import CommandArg
 from openai import APIError, AsyncOpenAI
 
-from .memory import load_conversation_history, load_history
-from .minimax import reasoning_options
-from .persona_memory import can_share_personal_details, is_admin_private
-from .prompts import build_system_prompt
-from .qq_transport import strip_reply_metadata
+from ..memory import load_conversation_history, load_history
+from ..minimax import reasoning_options
+from ..persona_memory import can_share_personal_details, is_admin_private
+from ..prompts import build_system_prompt
+from ..qq_transport import strip_reply_metadata
 
 if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessageParam
 
     from awesome_bot.plugins.db_storage.mysql.queries import GroupReplyTarget
 
-    from .config import Config
+    from ..config import Config
 
 storage = require("db_storage")
 

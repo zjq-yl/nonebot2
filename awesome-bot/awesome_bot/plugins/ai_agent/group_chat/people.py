@@ -18,8 +18,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from pymysql import MySQLError
 from redis.exceptions import RedisError
 
-from .minimax import reasoning_options
-from .prompts import SYSTEM_SECURITY_BOUNDARY
+from ..minimax import reasoning_options
+from ..prompts import SYSTEM_SECURITY_BOUNDARY
 
 _MAX_GROUPS = 96
 _REFRESH_SECONDS = 300

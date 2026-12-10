@@ -15,8 +15,8 @@ package.__path__ = [
     str(Path(__file__).resolve().parents[1] / "awesome_bot/plugins/ai_agent")
 ]
 sys.modules[PACKAGE] = package
-people = importlib.import_module(f"{PACKAGE}.group_people")
-group_reply = importlib.import_module(f"{PACKAGE}.group_reply")
+people = importlib.import_module(f"{PACKAGE}.group_chat.people")
+group_reply = importlib.import_module(f"{PACKAGE}.group_chat.reply")
 
 
 def line(

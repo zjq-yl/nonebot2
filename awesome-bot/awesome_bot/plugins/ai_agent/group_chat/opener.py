@@ -11,15 +11,15 @@ from nonebot.adapters.onebot.v11.exception import OneBotV11AdapterException
 from nonebot.message import event_preprocessor
 from openai import APIError, AsyncOpenAI
 
-from .config import Config
-from .group_reply import group_message_audience, group_message_text
-from .life_routine import busy_focus_end
-from .memory import load_history
-from .minimax import reasoning_options
-from .persona_memory import BEIJING_TIME
-from .persona_memory import config as persona_config
-from .prompts import build_system_prompt
-from .qq_transport import strip_reply_metadata
+from ..config import Config
+from ..life_routine import busy_focus_end
+from ..memory import load_history
+from ..minimax import reasoning_options
+from ..persona_memory import BEIJING_TIME
+from ..persona_memory import config as persona_config
+from ..prompts import build_system_prompt
+from ..qq_transport import strip_reply_metadata
+from .reply import group_message_audience, group_message_text
 
 _OPENING_COOLDOWN_SECONDS = 30 * 60
 _OPENING_TIMEOUT_SECONDS = 8
