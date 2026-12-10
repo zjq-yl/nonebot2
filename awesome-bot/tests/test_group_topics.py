@@ -128,6 +128,27 @@ class TopicReplyTests(TestCase):
             )
         )
 
+    def test_optional_reply_must_fit_in_one_short_group_message(self) -> None:
+        event = GroupMessageEvent.model_construct(self_id=123, message_id=10)
+        short = "这条我知道，可以先看看日志里的时间"
+        long = "我把可能的原因逐一说明，" * 8
+        self.assertIsNotNone(
+            group_reply.parse_topic_reply(
+                f"<JOIN:INTEREST:1:PUBLIC> {short}",
+                [event],
+                allowed={0},
+                followups=set(),
+            )
+        )
+        self.assertIsNone(
+            group_reply.parse_topic_reply(
+                f"<JOIN:INTEREST:1:PUBLIC> {long}",
+                [event],
+                allowed={0},
+                followups=set(),
+            )
+        )
+
 
 class AudienceTests(TestCase):
     def test_message_structure_and_text_help_decide_who_is_being_addressed(

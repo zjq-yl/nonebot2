@@ -148,7 +148,6 @@ _QUIET_WINDOW = 0.8
 _NO_REPLY = "<NO_REPLY>"
 _CONTINUE_GROUP_TURN = "<CONTINUE>"
 _GROUP_CALL_PREFIX = "<GROUP_CALL>"
-_GROUP_CALL_REPLY_CHANCE = 0.8
 _VOICE_REPLY_PREFIX = "<VOICE_REPLY>"
 _TEXT_BURST_PREFIX = "<QQ_SPLIT>"
 _ASK_CALLER_PREFIX = "<ASK_CALLER>"
@@ -188,7 +187,7 @@ _SENTENCE_BREAK = re.compile(
 )
 _OPTIONAL_GROUP_REPLY_SECONDS = 8.0
 _GROUP_TOPIC_VISION_SECONDS = 2.0
-_GROUP_INTENT_PAUSE_SECONDS = 4.0
+_GROUP_INTENT_PAUSE_SECONDS = 20.0
 _GROUP_FOLLOWUP_SECONDS = 45.0
 _GROUP_TURN_CHARACTERS = 240
 _ADMIN_REPLY_TIMEOUT = 8.0
@@ -950,7 +949,7 @@ async def _generate_reply(
             if text.startswith(_GROUP_CALL_PREFIX):
                 if (
                     not config.group_proactive_reply_enabled
-                    or random() >= _GROUP_CALL_REPLY_CHANCE
+                    or random() >= config.group_call_reply_chance
                 ):
                     return None
                 text = text.removeprefix(_GROUP_CALL_PREFIX).lstrip()
@@ -1214,6 +1213,12 @@ async def _choose_group_topic_reply(
         followups=followups,
         followups_only=followups_only,
     )
+    logger.debug(
+        "群聊意图判断 群={} 最新消息={} 结果={}",
+        latest.group_id,
+        latest.message_id,
+        selected.intent if selected else "NO_REPLY",
+    )
     if selected is None:
         return None
     selected = replace(selected, text=strip_reply_metadata(selected.text))
@@ -1270,7 +1275,10 @@ async def _run_group_topic(
             deadline = min(deadline, _group_deadline(event, budget))
             if not _remaining(deadline):
                 return
-            if selected.intent == "GROUP_CALL" and random() >= _GROUP_CALL_REPLY_CHANCE:
+            if (
+                selected.intent == "GROUP_CALL"
+                and random() >= config.group_call_reply_chance
+            ):
                 return
             topic.sending = True
             text, sticker_id, caption = split_group_sticker(selected.text)

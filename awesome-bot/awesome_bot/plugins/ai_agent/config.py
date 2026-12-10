@@ -15,7 +15,8 @@ class Config(MiniMaxConfig):
     chat_sticker_chance: float = Field(default=0.10, ge=0, le=1)
     group_reply_timeout_seconds: float = Field(default=12.0, ge=1, le=120)
     group_proactive_reply_enabled: bool = False
-    group_topic_cooldown_seconds: float = Field(default=60.0, ge=0, le=600)
+    group_topic_cooldown_seconds: float = Field(default=120.0, ge=0, le=600)
+    group_call_reply_chance: float = Field(default=0.30, ge=0, le=1)
     group_idle_chat_seconds: float = Field(default=0.0, ge=0, le=86400)
     memory_auto_enabled: bool = True
     memory_structured_output: bool = False
