@@ -62,7 +62,6 @@ from .group_chat.reply import (
     reply_segments,
     resolve_mention,
     should_quote_group_reply,
-    track_group_addressee,
 )
 from .life.daily_life import install_life_schedule
 from .life.life_appointments import (
@@ -288,7 +287,6 @@ def _track_group_reply(event: GroupMessageEvent, text: str) -> None:
 @event_preprocessor
 async def close_previous_group_turn(event: GroupMessageEvent) -> None:
     audience = _group_audience(event)
-    track_group_addressee(event, audience)
     if audience == "other" and not mentions_everyone(event):
         _recent_group_replies.pop((event.self_id, event.group_id, event.user_id), None)
 
@@ -1069,7 +1067,7 @@ def _normalize_reply_draft(
         if text.startswith(_GROUP_CALL_PREFIX):
             if (
                 not config.group_proactive_reply_enabled
-                or random() >= config.group_call_reply_chance
+                or random() >= config.group_public_topic_reply_chance
             ):
                 return None, True
             text = text.removeprefix(_GROUP_CALL_PREFIX).lstrip()
@@ -1332,7 +1330,7 @@ async def _choose_group_topic_reply(
     followups = {
         index
         for index, event in enumerate(batch)
-        if audiences[index] in {"open", "mixed"} and _can_follow_up(event)
+        if audiences[index] in {"open", "mixed", "noise"} and _can_follow_up(event)
     }
     ambiguous = {
         index for index, audience in enumerate(audiences) if audience == "ambiguous"
@@ -1340,7 +1338,7 @@ async def _choose_group_topic_reply(
     candidates = {
         index
         for index, audience in enumerate(audiences)
-        if audience in {"open", "mixed", "ambiguous"}
+        if audience in {"open", "mixed", "ambiguous", "noise"}
     }
     allowed = followups if followups_only else candidates
     if not allowed:
@@ -1380,6 +1378,7 @@ async def _choose_group_topic_reply(
                 else None,
                 "引用对象QQ": event.reply.sender.user_id if event.reply else None,
                 "可选目标": index in allowed,
+                "面向全群": audiences[index] in {"open", "noise"},
                 "小黎刚回复过此人": index in followups,
                 "也在对别人说": audiences[index] in {"mixed", "other"},
                 "称呼可能指向多人": index in ambiguous,
@@ -1437,34 +1436,6 @@ async def _choose_group_topic_reply(
     return replace(selected, text=caption) if caption else None
 
 
-async def _choose_current_group_topic(
-    bot: Bot,
-    key: str,
-    topic: GroupTopic,
-    batch: list[GroupMessageEvent],
-    deadline: float,
-) -> GroupTopicReply | None:
-    selected = await asyncio.wait_for(
-        _choose_group_topic_reply(bot, batch, followups_only=topic.followups_only),
-        timeout=_remaining(deadline),
-    )
-    if topic.interrupted or _group_requests.get(key):
-        return None
-    if selected is None or not topic.events:
-        return selected
-    recent = topic.recent_messages()
-    topic.events.clear()
-    if all(item.message_id != selected.event.message_id for item in recent):
-        # Preserve the old target so the model can tell if the topic moved on.
-        recent.insert(0, selected.event)
-    selected = await asyncio.wait_for(
-        _choose_group_topic_reply(bot, recent, followups_only=topic.followups_only),
-        timeout=_remaining(deadline),
-    )
-    # A message that arrived during rechecking belongs to the next round.
-    return None if topic.events else selected
-
-
 async def _send_group_topic_choice(
     bot: Bot,
     state: T_State,
@@ -1472,14 +1443,8 @@ async def _send_group_topic_choice(
     selected: GroupTopicReply,
     deadline: float,
 ) -> bool:
-    if selected.intent in {"GROUP_CALL", "INTEREST"}:
-        chance = (
-            config.group_call_reply_chance
-            if selected.intent == "GROUP_CALL"
-            else config.group_public_topic_reply_chance
-        )
-        if random() >= chance:
-            return False
+    if random() >= config.group_public_topic_reply_chance:
+        return False
     topic.sending = True
     event = selected.event
     text, sticker_id, caption = split_group_sticker(selected.text)
@@ -1517,14 +1482,17 @@ async def _run_group_topic(
     lock = _conversation_locks.setdefault(key, asyncio.Lock())
     try:
         async with _reply_slot(lock, deadline):
-            selected = await _choose_current_group_topic(
-                bot, key, topic, batch, deadline
+            selected = await asyncio.wait_for(
+                _choose_group_topic_reply(
+                    bot, batch, followups_only=topic.followups_only
+                ),
+                timeout=_remaining(deadline),
             )
             if selected is None or topic.interrupted or _group_requests.get(key):
                 return
             if _remaining(deadline) and await _send_group_topic_choice(
                 bot, state, topic, selected, deadline
-            ):
+            ) and config.group_topic_cooldown_seconds > 0:
                 _group_topic_cooldowns.add(key)
                 asyncio.get_running_loop().call_later(
                     config.group_topic_cooldown_seconds,
@@ -1550,7 +1518,8 @@ async def _run_pending_group_topic(
     if not _remaining(_group_deadline(pending[-1], budget)):
         return []
     if not any(
-        _group_audience(item) in {"open", "mixed", "ambiguous"} for item in pending
+        _group_audience(item) in {"open", "mixed", "ambiguous", "noise"}
+        for item in pending
     ):
         return []
     followups_only = key in _group_topic_cooldowns or key in _group_intent_cooldowns
@@ -1572,7 +1541,7 @@ async def _run_pending_group_topic(
             raise
     finally:
         del _group_topics[key]
-        if not followups_only:
+        if not followups_only and config.group_intent_pause_seconds > 0:
             _group_intent_cooldowns.add(key)
             asyncio.get_running_loop().call_later(
                 config.group_intent_pause_seconds,

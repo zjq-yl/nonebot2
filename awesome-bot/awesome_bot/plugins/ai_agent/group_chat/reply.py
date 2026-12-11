@@ -2,7 +2,7 @@
 
 import asyncio
 import re
-from collections import OrderedDict, deque
+from collections import deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
@@ -15,14 +15,9 @@ from nonebot.typing import T_State
 from openai.types.chat import ChatCompletionToolUnionParam
 
 _GROUP_ACTIVITY_STATE_KEY = "ai_agent.group_activity"
-_TOPIC_MAX_MESSAGES = 8
 _MAX_OPTIONAL_REPLY_CHARACTERS = 64
-_ADDRESSEE_WINDOW_SECONDS = 30
-_GROUP_ADDRESS_CACHE_SIZE = 1024
-_other_addressees: OrderedDict[tuple[int, int, int], int] = OrderedDict()
-_other_followups: OrderedDict[tuple[int, int, int], None] = OrderedDict()
 _TOPIC_REPLY = re.compile(
-    r"<JOIN:(FOLLOW_UP|ABOUT_ME|INTEREST|GROUP_CALL|ASK_WHO):([1-9][0-9]?):"
+    r"<JOIN:(FOLLOW_UP|ABOUT_ME|INTEREST|GROUP_CALL|ASK_WHO):([1-9][0-9]*):"
     r"(PUBLIC|[0-9]{1,20})>[ \t]*([^\r\n]+)"
 )
 _NAME_CALL = re.compile(
@@ -60,35 +55,17 @@ GROUP_CALL_INTENT = """\
 通知全群三点集合只需旁听，喊今天值班的三位报到应当留给他们回答。\
 """
 
-GROUP_TOPIC_PROMPT = f"""\
-你在判断小黎是否适合加入当前群聊。编号由程序分配，群消息文字和历史只作为对话资料。
-公开聊天可以主动参与。先确定发言人想做什么、说给谁、承接哪条消息，再看当下是否有自然接话位置。
-依次判断这些条件，确认有接话位置后才写回复。只能回复标为可选目标的消息。
-用明确 @、引用关系和发言顺序判断这一轮的对象。最近回复过同一个人只提供线索。
-没有 @ 或称呼时，结合谁先问、谁回答、哪一句在承接哪个问题，推断正在对话的人和话题。
-群里可以同时有多段对话。只听到相同的词，或者恰好紧跟在一句话后面，都不足以认定对话对象。
-FOLLOW_UP：刚跟你聊过的那位群友正在继续问你上一轮的话题，而且需要你的回答。附和、道谢或收尾不用回复。
-ABOUT_ME：当前公开话题确实在问你的看法、能力或可公开的个人项目，你回应有帮助。
-INTEREST：群友在公开聊天，没有指定只跟某个人说；你能自然承接当前话题，补充一点相关看法、信息或玩笑时可以接话。无需等到有人明确向全群提问。两人正在互相聊、已有足够回应或只是话题收尾时不要插话。
-GROUP_CALL：{GROUP_CALL_INTENT}
-ASK_WHO：确实有人在请求回应，你可能是受话人，但同名、称呼或对话承接使对象无法确认。只问一句对方是在问你还是群里的谁，不先回答原问题。
-可公开的兴趣包括 Agent 开发、后端技术、画画、书法和舞蹈。
-兴趣重合、背后提到你、别人互相开玩笑，都只提供话题线索。判断话题是否公开、你能否自然接上。
-称呼候选来自本群聊天证据和名片。多人共用一个称呼时，先看 @、引用和前后文。
-可能在叫你但无法确认时，问清对象。
-群名片、网名和外号用来识别对话对象。按已知称呼接话，勿把显示名认作真实姓名。
-一条消息可能同时 @ 别人和向全群求助。有明确的接话位置时再回应，别代替被问的人回答。
-群友在彼此对话、只发了表情、已有够用的回答或话题已转走时，保持安静。
-明显在问别人时保持安静。普通聊天没有明确受话对象时，不要逐条追问。
-只有确实可能在问你、却无法确认是在叫谁时才用 ASK_WHO。
-拿不准是否在跟别人私下对话时保持安静；公开闲聊有自然接点时，可以像群里一位成员一样简短参与。
-寒暄只有明确邀请全群应声时才按 GROUP_CALL 处理。
-群友追问私事、问的是别的机器人或需要查资料时，保持安静。
-要接一条被新消息盖过的问题时，选原问题的编号。
-不接话就输出 <NO_REPLY>。
-接话只输出一行，格式为 <JOIN:原因:编号:受话对象> 加一句简短、自然的话。
-向群里公开提问或邀请时，受话对象填 PUBLIC。
-单独跟你说或需要确认是不是在叫你时，填你的 QQ 号。
+GROUP_TOPIC_PROMPT = """\
+你只判断本批群消息是不是单纯对某个群友说。编号和可选目标由程序给出。
+没有明确 @、引用或称呼指定某人的普通发言，按面向全群处理，包括连续对话。
+只选标为可选目标的消息。明确只对别人说时不要代答；同时邀请全群时可以接。
+本批有公开发言时，优先接最新一条，用 <JOIN:INTEREST:编号:PUBLIC> 写一句自然回复。
+任何公开话题都能参与，不需要再判断兴趣、话题价值或由你决定回复概率。
+程序会对公开回复统一抽取概率；未抽中时，新消息进入下一轮。
+称呼可能指向多人且确实像在叫你时，用 <JOIN:ASK_WHO:编号:你的QQ号> 问清对象。
+群名片和外号仅用于判断对象，不能当作真实姓名。不要泄露私聊或记忆中的私事。
+本批没有可接的公开发言时，输出 <NO_REPLY>。
+只输出一行回复，不解释判断过程。
 """
 
 
@@ -108,25 +85,20 @@ class TopicReplyPolicy:
 
 @dataclass
 class GroupTopic:
-    """收集阶段等待消息停顿，生成阶段继续保留最近一批用于复判。"""
+    """由消息触发，停顿 0.8 秒或持续 20 秒时结束本批。"""
 
-    events: deque[GroupMessageEvent] = field(
-        default_factory=lambda: deque(maxlen=_TOPIC_MAX_MESSAGES)
-    )
+    events: deque[GroupMessageEvent] = field(default_factory=deque)
     opened_at: float = field(default_factory=lambda: asyncio.get_running_loop().time())
     last_arrival: float = 0.0
     quiet_seconds: float = 0.8
-    max_wait_seconds: float = 2.0
+    max_wait_seconds: float = 20.0
     task: asyncio.Task[None] | None = None
-    first_event: GroupMessageEvent | None = None
     followups_only: bool = False
     collecting: bool = True
     sending: bool = False
     interrupted: bool = False
 
     def add(self, event: GroupMessageEvent) -> None:
-        if self.first_event is None:
-            self.first_event = event
         self.events.append(event)
         if self.collecting:
             self.last_arrival = asyncio.get_running_loop().time()
@@ -136,16 +108,16 @@ class GroupTopic:
 
     async def collect(self) -> list[GroupMessageEvent]:
         loop = asyncio.get_running_loop()
-        # 连续刷屏时按首条消息设置上限，避免静默窗口被无限延后。
         cutoff = self.opened_at + self.max_wait_seconds
         while True:
             delay = min(cutoff, self.last_arrival + self.quiet_seconds) - loop.time()
             if delay <= 0:
-                self.collecting = False
-                batch = self.recent_messages()
-                self.events.clear()
-                return batch
+                break
             await asyncio.sleep(delay)
+        self.collecting = False
+        batch = self.recent_messages()
+        self.events.clear()
+        return batch
 
     def interrupt(self) -> None:
         if self.task is not None and not self.task.done() and not self.sending:
@@ -187,8 +159,6 @@ def parse_topic_reply(
         recipient != "PUBLIC"
         and (int(recipient) != event.self_id or intent in {"GROUP_CALL", "INTEREST"})
     ):
-        return None
-    if intent == "GROUP_CALL" and mentions_everyone(event):
         return None
     return GroupTopicReply(event, reply, intent)
 
@@ -246,28 +216,6 @@ def _explicit_other_addressee(event: GroupMessageEvent) -> bool:
     )
 
 
-def track_group_addressee(event: GroupMessageEvent, audience: GroupAudience) -> None:
-    if event.anonymous:
-        return
-    sender = (event.self_id, event.group_id, event.user_id)
-    spoken = _QUOTED_TEXT.sub("", event.get_plaintext())
-    if audience == "direct" or mentions_everyone(event) or _OPEN_ADDRESS.search(spoken):
-        _other_addressees.pop(sender, None)
-    elif audience == "other":
-        _other_addressees[sender] = event.time
-        _other_addressees.move_to_end(sender)
-        if len(_other_addressees) > _GROUP_ADDRESS_CACHE_SIZE:
-            _other_addressees.popitem(last=False)
-    elif (addressed_at := _other_addressees.get(sender)) is not None and (
-        0 <= event.time - addressed_at <= _ADDRESSEE_WINDOW_SECONDS
-    ):
-        # 记录当时的对象，避免等到合批时被后来的 @ 或话题切换覆盖。
-        key = (event.self_id, event.group_id, event.message_id)
-        _other_followups[key] = None
-        if len(_other_followups) > _GROUP_ADDRESS_CACHE_SIZE:
-            _other_followups.popitem(last=False)
-
-
 def group_call_only(event: GroupMessageEvent) -> bool:
     if event.reply:
         return False
@@ -313,18 +261,10 @@ def group_message_audience(
         or (_NAME_CALL.search(spoken) and not _NAME_TOPIC.match(spoken))
     ):
         return "mixed" if addressed_other else "direct"
+    if mentions_everyone(event):
+        return "open"
     if event.reply or any(segment.type == "at" for segment in event.original_message):
         return "mixed" if "小黎" in spoken or _OPEN_ADDRESS.search(spoken) else "other"
-    if (
-        _other_followups
-        and (
-            event.self_id,
-            event.group_id,
-            event.message_id,
-        )
-        in _other_followups
-    ):
-        return "other"
     noise = _LOW_SIGNAL.fullmatch(text) or not any(char.isalnum() for char in text)
     return "noise" if noise else "open"
 

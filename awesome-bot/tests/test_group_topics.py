@@ -19,24 +19,33 @@ SPEC.loader.exec_module(group_reply)
 
 
 class TopicBatchTests(IsolatedAsyncioTestCase):
-    async def test_continuous_chat_keeps_recent_messages_and_stops_at_deadline(
+    async def test_continuous_chat_does_not_drop_messages_at_eight(
         self,
     ) -> None:
-        topic = group_reply.GroupTopic()
-        topic.opened_at -= 3
+        topic = group_reply.GroupTopic(max_wait_seconds=0)
         for index in range(12):
             topic.add(GroupMessageEvent.model_construct(message_id=index, time=index))
 
         batch = await asyncio.wait_for(topic.collect(), timeout=0.1)
-        self.assertEqual([event.message_id for event in batch], list(range(4, 12)))
-        self.assertEqual(topic.first_event.message_id, 0)
+        self.assertEqual([event.message_id for event in batch], list(range(12)))
         self.assertEqual(topic.recent_messages(), [])
 
-    async def test_keeps_a_bounded_new_batch_while_the_quote_is_being_decided(
+    async def test_busy_batch_ends_at_time_limit_without_a_quiet_gap(
         self,
     ) -> None:
-        topic = group_reply.GroupTopic()
-        topic.opened_at -= 3
+        topic = group_reply.GroupTopic(quiet_seconds=10, max_wait_seconds=0.03)
+        topic.add(GroupMessageEvent.model_construct(message_id=0, time=0))
+        collecting = asyncio.create_task(topic.collect())
+        await asyncio.sleep(0.01)
+        self.assertFalse(collecting.done())
+        topic.add(GroupMessageEvent.model_construct(message_id=1, time=1))
+        batch = await asyncio.wait_for(collecting, timeout=0.2)
+        self.assertEqual([event.message_id for event in batch], [0, 1])
+
+    async def test_keeps_new_messages_while_the_reply_is_being_decided(
+        self,
+    ) -> None:
+        topic = group_reply.GroupTopic(quiet_seconds=0)
         topic.add(GroupMessageEvent.model_construct(message_id=1, time=1))
         first_batch = await topic.collect()
 
@@ -45,7 +54,7 @@ class TopicBatchTests(IsolatedAsyncioTestCase):
 
         self.assertEqual([event.message_id for event in first_batch], [1])
         self.assertEqual(
-            [event.message_id for event in topic.recent_messages()], list(range(4, 12))
+            [event.message_id for event in topic.recent_messages()], list(range(2, 12))
         )
 
 
@@ -124,12 +133,13 @@ class TopicReplyTests(TestCase):
             ),
             group_reply.GroupTopicReply(call, "我在呢", "GROUP_CALL"),
         )
-        self.assertIsNone(
+        self.assertEqual(
             group_reply.parse_topic_reply(
                 reply,
                 [broadcast],
                 group_reply.TopicReplyPolicy({0}, set()),
-            )
+            ),
+            group_reply.GroupTopicReply(broadcast, "我在呢", "GROUP_CALL"),
         )
 
     def test_optional_reply_must_fit_in_one_short_group_message(self) -> None:
@@ -225,3 +235,15 @@ class AudienceTests(TestCase):
                     reply=reply,
                 )
                 self.assertEqual(group_reply.group_message_audience(event), expected)
+
+    def test_everyone_mention_is_public_without_a_question(self) -> None:
+        message = Message("开始聊吧")
+        event = GroupMessageEvent.model_construct(
+            self_id=123,
+            user_id=888,
+            group_id=100,
+            message=message,
+            original_message=MessageSegment.at("all") + message,
+            reply=None,
+        )
+        self.assertEqual(group_reply.group_message_audience(event), "open")

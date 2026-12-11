@@ -317,10 +317,10 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "_run_group_topic", AsyncMock()) as decide,
         ):
             await agent._handle_group_topic(bot, next_event, {}, "123:group:20")
-        decide.assert_not_awaited()
+        decide.assert_awaited_once()
 
     async def test_public_topic_reply_uses_configured_chance(self) -> None:
-        message = Message("大家觉得这个方案怎么样？")
+        message = Message("这个方案还挺有意思的")
         event = GroupMessageEvent.model_construct(
             self_id=123,
             user_id=555,
@@ -331,6 +331,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             original_message=message,
         )
         chance = agent.config.group_public_topic_reply_chance
+        self.assertEqual(agent._group_audience(event), "open")
         for draw, expected_sends in ((chance - 0.001, 1), (chance, 0)):
             with self.subTest(draw=draw):
                 topic = Mock(
@@ -359,7 +360,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 probability.assert_called_once()
                 self.assertEqual(send.await_count, expected_sends)
 
-    async def test_buried_question_is_kept_for_recheck_and_quoted(self) -> None:
+    async def test_first_batch_reply_is_quoted_when_new_messages_arrive(self) -> None:
         original = Message("怎么把这条日志打开？")
         question = GroupMessageEvent.model_construct(
             self_id=123,
@@ -397,13 +398,14 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             await agent._run_group_topic(bot, state, "123:group:20", topic, 8)
 
-        self.assertEqual(draft.await_args.args, (bot, [question, *later]))
+        draft.assert_awaited_once()
+        self.assertEqual(draft.await_args.args, (bot, [question]))
         send.assert_awaited_once()
         message = send.await_args.kwargs["message"]
         self.assertEqual(message[0], MessageSegment.reply(question.message_id))
         self.assertEqual(message.extract_plain_text(), "用文本编辑器就能看")
 
-    async def test_group_reply_is_rechecked_after_a_single_new_answer(self) -> None:
+    async def test_new_answer_is_buffered_for_the_next_round(self) -> None:
         question = GroupMessageEvent.model_construct(
             self_id=123,
             group_id=20,
@@ -437,15 +439,17 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(
                 agent, "_choose_group_topic_reply", AsyncMock(side_effect=decide)
             ) as choose,
+            patch.object(agent, "random", return_value=0),
             patch.object(agent, "_send_reply", AsyncMock()) as send,
         ):
             await agent._run_group_topic(bot, {}, "123:group:20", topic, 8)
 
-        self.assertEqual(choose.await_args.args, (bot, [question, answer]))
-        self.assertEqual(choose.await_count, 2)
-        send.assert_not_awaited()
+        self.assertEqual(choose.await_args.args, (bot, [question]))
+        choose.assert_awaited_once()
+        send.assert_awaited_once()
+        self.assertEqual(topic.recent_messages(), [answer])
 
-    async def test_silent_decision_pauses_a_new_public_topic(self) -> None:
+    async def test_silent_decision_starts_the_next_public_round(self) -> None:
         message = Message("大家怎么看这个方案？")
         first = GroupMessageEvent.model_construct(
             self_id=123,
@@ -474,7 +478,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "client", Mock()),
             patch.object(agent, "_group_topics", {}),
             patch.object(agent.config, "group_topic_quiet_seconds", 0),
-            patch.object(agent.config, "group_topic_max_wait_seconds", 0),
             patch.object(agent, "_choose_group_topic_reply", side_effect=decide),
             patch.object(agent, "_reply_messages", AsyncMock(return_value=[message])),
             patch.object(agent, "_send_reply", AsyncMock()) as send,
@@ -482,10 +485,10 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             await agent._handle_group_topic(Mock(), first, {}, key)
 
-        self.assertEqual(calls, 1)
-        send.assert_not_awaited()
+        self.assertEqual(calls, 2)
+        send.assert_awaited_once()
 
-    async def test_new_message_during_recheck_obeys_intent_pause(self) -> None:
+    async def test_new_messages_during_decisions_enter_later_rounds(self) -> None:
         message = Message("大家怎么看这个方案？")
         first = GroupMessageEvent.model_construct(
             self_id=123,
@@ -520,7 +523,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "client", Mock()),
             patch.object(agent, "_group_topics", {}),
             patch.object(agent.config, "group_topic_quiet_seconds", 0),
-            patch.object(agent.config, "group_topic_max_wait_seconds", 0),
             patch.object(agent, "_choose_group_topic_reply", side_effect=decide),
             patch.object(agent, "_reply_messages", AsyncMock(return_value=[message])),
             patch.object(agent, "_send_reply", AsyncMock()) as send,
@@ -528,10 +530,12 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             await agent._handle_group_topic(Mock(), first, {}, key)
 
-        self.assertEqual(seen, [[10], [10, 11]])
-        send.assert_not_awaited()
+        self.assertEqual(seen, [[10], [11], [12]])
+        self.assertEqual(send.await_count, 3)
 
-    async def test_message_during_send_obeys_reply_cooldown(self) -> None:
+    async def test_message_during_send_reenters_next_round_without_cooldown(
+        self,
+    ) -> None:
         message = Message("大家聊聊这个吧")
         first = GroupMessageEvent.model_construct(
             self_id=123,
@@ -559,7 +563,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "client", Mock()),
             patch.object(agent, "_group_topics", {}),
             patch.object(agent.config, "group_topic_quiet_seconds", 0),
-            patch.object(agent.config, "group_topic_max_wait_seconds", 0),
             patch.object(agent, "_choose_group_topic_reply", side_effect=decide),
             patch.object(agent, "_reply_messages", AsyncMock(return_value=[message])),
             patch.object(agent, "_send_reply", side_effect=send) as sent,
@@ -567,9 +570,9 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             await agent._handle_group_topic(Mock(), first, {}, key)
 
-        self.assertEqual(sent.await_count, 1)
+        self.assertEqual(sent.await_count, 2)
 
-    async def test_group_call_draws_once_after_rechecking_a_busy_batch(self) -> None:
+    async def test_group_call_uses_the_public_reply_probability(self) -> None:
         message = Message("来冒个泡呗，还有谁在线")
         event = GroupMessageEvent.model_construct(
             self_id=123,
@@ -581,7 +584,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             original_message=message,
         )
         later = [event.model_copy(update={"message_id": i}) for i in range(11, 18)]
-        chance = agent.config.group_call_reply_chance
+        chance = agent.config.group_public_topic_reply_chance
         for draw, expected_sends in ((chance - 0.001, 1), (chance, 0)):
             with self.subTest(draw=draw):
                 topic = Mock(
@@ -606,7 +609,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                     ) as send,
                 ):
                     await agent._run_group_topic(bot, {}, "123:group:20", topic, 8)
-                self.assertEqual(choose.await_count, 2)
+                choose.assert_awaited_once()
                 probability.assert_called_once()
                 self.assertEqual(send.await_count, expected_sends)
 
@@ -716,7 +719,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         self.assertEqual(payload["所选编号"], 2)
         self.assertEqual(payload["候选回复"], "答复旧问题")
 
-    async def test_untagged_reply_stays_in_the_exchange_with_other_members(
+    async def test_untagged_reply_reopens_public_group_conversation(
         self,
     ) -> None:
         now = int(time())
@@ -744,8 +747,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         new_public_question = event(4, 555, "大家觉得可以怎么验证？")
         direct_question = event(5, 555, "来帮我看一下", at=123)
         with (
-            patch.object(group_reply, "_other_addressees", group_reply.OrderedDict()),
-            patch.object(group_reply, "_other_followups", group_reply.OrderedDict()),
             patch.object(agent, "_recent_group_replies", {}),
             patch.object(agent, "client", Mock()),
             patch.object(agent.config, "group_proactive_reply_enabled", new=True),
@@ -754,15 +755,35 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             for item in (addressed_elsewhere, other_member_answers, continuation):
                 await agent.close_previous_group_turn(item)
-            self.assertEqual(agent._group_audience(continuation), "other")
+            self.assertEqual(agent._group_audience(addressed_elsewhere), "other")
+            self.assertEqual(agent._group_audience(continuation), "open")
             await agent.handle_chat(Mock(), continuation, {})
-            decide.assert_not_awaited()
+            decide.assert_awaited_once()
             direct.assert_not_awaited()
 
             await agent.close_previous_group_turn(new_public_question)
             self.assertEqual(agent._group_audience(new_public_question), "open")
-            self.assertEqual(agent._group_audience(continuation), "other")
+            self.assertEqual(agent._group_audience(continuation), "open")
             self.assertTrue(agent._is_directed_group_message(direct_question))
+
+    async def test_untagged_short_reaction_enters_group_intent_judgment(self) -> None:
+        message = Message("哈哈")
+        event = GroupMessageEvent.model_construct(
+            self_id=123,
+            group_id=20,
+            user_id=555,
+            message_id=10,
+            time=int(time()),
+            message=message,
+            original_message=message,
+        )
+        key = "123:group:20"
+        with (
+            patch.object(agent, "client", Mock()),
+            patch.object(agent, "_run_group_topic", new_callable=AsyncMock) as decide,
+        ):
+            await agent._handle_group_topic(Mock(), event, {}, key)
+        decide.assert_awaited_once()
 
     async def test_group_intent_can_use_the_meaning_of_an_untagged_meme(self) -> None:
         image = MessageSegment.image("celebrate.gif")
@@ -827,6 +848,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         messages = complete.await_args.kwargs["messages"]
         self.assertIn("表情包也可以代替发言人说完一句话", messages[0]["content"])
         first, second = json.loads(messages[-1]["content"])
+        self.assertTrue(first["面向全群"])
         self.assertIn("终于通过啦", first["消息"])
         self.assertNotIn("终于通过啦", second["消息"])
 
@@ -929,6 +951,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "client", Mock()),
             patch.object(agent, "_group_topics", {}),
             patch.object(agent, "_run_group_topic", run),
+            patch.object(agent.config, "group_intent_pause_seconds", 4),
         ):
             await agent._handle_group_topic(Mock(), event, {}, key)
             await agent._handle_group_topic(
@@ -961,6 +984,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "_group_topics", {}),
             patch.object(agent, "_run_group_topic", run),
             patch.object(agent, "_recent_group_replies", {}),
+            patch.object(agent.config, "group_intent_pause_seconds", 4),
         ):
             await agent._handle_group_topic(Mock(), event, {}, key)
             agent._recent_group_replies[(123, 20, 555)] = agent._RecentGroupReply(
@@ -1651,8 +1675,8 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 agent,
                 "random",
                 side_effect=[
-                    agent.config.group_call_reply_chance - 0.001,
-                    agent.config.group_call_reply_chance,
+                    agent.config.group_public_topic_reply_chance - 0.001,
+                    agent.config.group_public_topic_reply_chance,
                 ],
             ),
         ):
