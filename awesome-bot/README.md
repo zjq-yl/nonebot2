@@ -158,7 +158,7 @@ xvfb-run -a "$HOME/Napcat/opt/QQ/qq" --no-sandbox
 
 ### 小黎的生活记忆
 
-小黎的经历保存在 [`skills/xiaoli-life`](skills/xiaoli-life/SKILL.md)。在 Muse 项目目录启动服务时，传入这个 Skill 的路径：
+小黎的经历保存在本地的 `skills/xiaoli-life`，该目录不纳入 Git。新工作区需自行准备人物 Skill 文件，再在 Muse 项目目录启动服务并传入其路径：
 
 ```powershell
 uv run python server.py --persona-skill-dir 'D:\project\nonebot2\awesome-bot\skills\xiaoli-life'

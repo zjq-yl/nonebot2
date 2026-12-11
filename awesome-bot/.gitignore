@@ -145,6 +145,9 @@ dmypy.json
 !.env.example
 *.before-napcat
 
+# Local Muse persona and life events
+/skills/
+
 # Local memory vectors (rebuild from MySQL; never commit chat data)
 /data/db_storage/chroma/
 /data/stickers/
