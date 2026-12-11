@@ -55,6 +55,11 @@ BURST = "<QQ_SPLIT>\n你这也太拼了\n先吃点东西吧"
 
 
 class ChatReplyTests(IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        agent._group_topic_cooldowns.clear()
+        agent._group_intent_cooldowns.clear()
+        agent._recent_group_replies.clear()
+
     async def test_xiaoli_can_make_a_meme_in_chat_without_a_command(self) -> None:
         caption = "今天也太棒了"
         artwork = b"generated-image"
@@ -312,7 +317,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "_run_group_topic", AsyncMock()) as decide,
         ):
             await agent._handle_group_topic(bot, next_event, {}, "123:group:20")
-        decide.assert_awaited_once()
+        decide.assert_not_awaited()
 
     async def test_public_topic_reply_uses_configured_chance(self) -> None:
         message = Message("大家觉得这个方案怎么样？")
@@ -440,7 +445,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         self.assertEqual(choose.await_count, 2)
         send.assert_not_awaited()
 
-    async def test_new_message_after_silent_decision_gets_its_own_turn(self) -> None:
+    async def test_silent_decision_pauses_a_new_public_topic(self) -> None:
         message = Message("大家怎么看这个方案？")
         first = GroupMessageEvent.model_construct(
             self_id=123,
@@ -456,7 +461,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         calls = 0
 
         async def decide(
-            _bot: Bot, _batch: list[GroupMessageEvent]
+            _bot: Bot, _batch: list[GroupMessageEvent], **_kwargs: object
         ) -> group_reply.GroupTopicReply | None:
             nonlocal calls
             calls += 1
@@ -477,10 +482,10 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             await agent._handle_group_topic(Mock(), first, {}, key)
 
-        self.assertEqual(calls, 2)
-        send.assert_awaited_once()
+        self.assertEqual(calls, 1)
+        send.assert_not_awaited()
 
-    async def test_new_message_during_recheck_is_not_lost(self) -> None:
+    async def test_new_message_during_recheck_obeys_intent_pause(self) -> None:
         message = Message("大家怎么看这个方案？")
         first = GroupMessageEvent.model_construct(
             self_id=123,
@@ -498,7 +503,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         second_round = 2
 
         async def decide(
-            _bot: Bot, batch: list[GroupMessageEvent]
+            _bot: Bot, batch: list[GroupMessageEvent], **_kwargs: object
         ) -> group_reply.GroupTopicReply:
             seen.append([item.message_id for item in batch])
             if len(seen) == 1:
@@ -523,10 +528,10 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             await agent._handle_group_topic(Mock(), first, {}, key)
 
-        self.assertEqual(seen, [[10], [10, 11], [12]])
-        send.assert_awaited_once()
+        self.assertEqual(seen, [[10], [10, 11]])
+        send.assert_not_awaited()
 
-    async def test_message_during_send_starts_a_new_group_turn(self) -> None:
+    async def test_message_during_send_obeys_reply_cooldown(self) -> None:
         message = Message("大家聊聊这个吧")
         first = GroupMessageEvent.model_construct(
             self_id=123,
@@ -541,7 +546,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         key = "123:group:20"
 
         async def decide(
-            _bot: Bot, batch: list[GroupMessageEvent]
+            _bot: Bot, batch: list[GroupMessageEvent], **_kwargs: object
         ) -> group_reply.GroupTopicReply:
             return group_reply.GroupTopicReply(batch[-1], "可以呀", "INTEREST")
 
@@ -562,7 +567,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             await agent._handle_group_topic(Mock(), first, {}, key)
 
-        self.assertEqual(sent.await_count, 2)
+        self.assertEqual(sent.await_count, 1)
 
     async def test_group_call_draws_once_after_rechecking_a_busy_batch(self) -> None:
         message = Message("来冒个泡呗，还有谁在线")
@@ -644,7 +649,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "load_personality", personality),
             patch.object(
                 agent, "_review_group_topic_reply", AsyncMock(return_value=True)
-            ),
+            ) as review,
             patch.object(
                 agent, "_format_context_message", side_effect=lambda _, text: text
             ),
@@ -668,14 +673,13 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             group_reply.GroupTopicReply(follow_up, "第二种先查引用。", "FOLLOW_UP"),
         )
         complete.assert_awaited_once()
+        review.assert_not_awaited()
         messages = complete.await_args.kwargs["messages"]
-        self.assertEqual([item["role"] for item in messages], ["system", "user"])
-        context = json.loads(messages[-1]["content"])
         self.assertEqual(
-            context["近期群聊资料"],
-            [{"role": "assistant", "content": "我会试两种办法。"}],
+            [item["role"] for item in messages], ["system", "assistant", "user"]
         )
-        first, second = context["本轮候选消息"]
+        self.assertEqual(messages[1]["content"], "我会试两种办法。")
+        first, second = json.loads(messages[-1]["content"])
         self.assertFalse(first["可选目标"])
         self.assertEqual(first["@对象QQ"], ["999"])
         self.assertEqual(second["发送者QQ"], 555)
@@ -822,7 +826,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         self.assertEqual(visual.await_args.args, (bot, image))
         messages = complete.await_args.kwargs["messages"]
         self.assertIn("表情包也可以代替发言人说完一句话", messages[0]["content"])
-        first, second = json.loads(messages[-1]["content"])["本轮候选消息"]
+        first, second = json.loads(messages[-1]["content"])
         self.assertIn("终于通过啦", first["消息"])
         self.assertNotIn("终于通过啦", second["消息"])
 
@@ -876,9 +880,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             self.assertIsNone(await agent._choose_group_topic_reply(Mock(), batch))
 
-        supplied = json.loads(complete.await_args.kwargs["messages"][-1]["content"])[
-            "本轮候选消息"
-        ]
+        supplied = json.loads(complete.await_args.kwargs["messages"][-1]["content"])
         self.assertEqual([item["发送者QQ"] for item in supplied], [555, 777, 555])
         self.assertTrue(all(not item["@对象QQ"] for item in supplied))
 
@@ -910,7 +912,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         run.assert_not_awaited()
         self.assertEqual(topics, {})
 
-    async def test_silent_group_decision_does_not_block_the_next_topic(self) -> None:
+    async def test_silent_group_decision_starts_intent_pause(self) -> None:
         message = Message("大家怎么安排今天的活动？")
         event = GroupMessageEvent.model_construct(
             self_id=123,
@@ -932,10 +934,64 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             await agent._handle_group_topic(
                 Mock(), event.model_copy(update={"message_id": 11}), {}, key
             )
-        self.assertEqual(run.await_count, 2)
+        self.assertEqual(run.await_count, 1)
         self.assertEqual(
-            run.await_args.args[4], agent.config.group_optional_reply_timeout_seconds
+            run.await_args.args[4],
+            min(
+                agent.config.group_reply_timeout_seconds,
+                agent.config.group_optional_reply_timeout_seconds,
+            ),
         )
+
+    async def test_follow_up_can_enter_during_intent_pause(self) -> None:
+        message = Message("大家怎么安排今天的活动？")
+        event = GroupMessageEvent.model_construct(
+            self_id=123,
+            group_id=20,
+            user_id=555,
+            message_id=10,
+            time=int(time()),
+            message=message,
+            original_message=message,
+        )
+        key = "123:group:20"
+        run = AsyncMock()
+        with (
+            patch.object(agent, "client", Mock()),
+            patch.object(agent, "_group_topics", {}),
+            patch.object(agent, "_run_group_topic", run),
+            patch.object(agent, "_recent_group_replies", {}),
+        ):
+            await agent._handle_group_topic(Mock(), event, {}, key)
+            agent._recent_group_replies[(123, 20, 555)] = agent._RecentGroupReply(
+                monotonic() + 10
+            )
+            await agent._handle_group_topic(
+                Mock(), event.model_copy(update={"message_id": 11}), {}, key
+            )
+        self.assertEqual(run.await_count, 2)
+        self.assertTrue(run.await_args.args[3].followups_only)
+
+    async def test_direct_group_message_bypasses_optional_cooldown(self) -> None:
+        message = Message("帮我看一下")
+        event = GroupMessageEvent.model_construct(
+            self_id=123,
+            group_id=20,
+            user_id=555,
+            message_id=10,
+            time=int(time()),
+            message=message,
+            original_message=MessageSegment.at(123) + message,
+        )
+        key = "123:group:20"
+        with (
+            patch.object(agent, "_group_topic_cooldowns", {key}),
+            patch.object(agent, "_group_intent_cooldowns", {key}),
+            patch.object(agent, "_reply_directly", AsyncMock()) as direct,
+            patch.object(chat_matcher, "finish", AsyncMock()),
+        ):
+            await agent.handle_chat(Mock(), event, {})
+        direct.assert_awaited_once()
 
     def test_short_reply_parts_respect_one_line_and_numbered_steps(self) -> None:
         for text in (

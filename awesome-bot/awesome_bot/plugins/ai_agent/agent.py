@@ -178,6 +178,8 @@ _conversation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionar
 install_chat_deletion(_conversation_locks)
 _group_requests: dict[str, int] = {}
 _group_topics: dict[str, GroupTopic] = {}
+_group_topic_cooldowns: set[str] = set()
+_group_intent_cooldowns: set[str] = set()
 _recent_group_replies: dict[tuple[int, int, int], _RecentGroupReply] = {}
 _NO_REPLY = "<NO_REPLY>"
 _CONTINUE_GROUP_TURN = "<CONTINUE>"
@@ -1319,6 +1321,8 @@ def _group_topic_content(
 async def _choose_group_topic_reply(
     bot: Bot,
     batch: Sequence[GroupMessageEvent],
+    *,
+    followups_only: bool = False,
 ) -> GroupTopicReply | None:
     """限制可回复对象，同时保留旁人的发言作为意图判断的上下文。"""
     model = client
@@ -1333,18 +1337,19 @@ async def _choose_group_topic_reply(
     ambiguous = {
         index for index, audience in enumerate(audiences) if audience == "ambiguous"
     }
-    allowed = {
+    candidates = {
         index
         for index, audience in enumerate(audiences)
         if audience in {"open", "mixed", "ambiguous"}
     }
+    allowed = followups if followups_only else candidates
     if not allowed:
         return None
     latest = batch[-1]
     history, personality, vision = await asyncio.gather(
         load_history(
             latest,
-            min(config.chat_history_limit, 6),
+            min(config.chat_history_limit, 12),
             min(config.chat_history_max_chars, 3500),
             batch_message_ids={event.message_id for event in batch},
         ),
@@ -1388,6 +1393,8 @@ async def _choose_group_topic_reply(
     prompt = (
         f"{chat_prompt}\n\n你在本群的 QQ 是 {latest.self_id}。\n{GROUP_TOPIC_PROMPT}"
     )
+    if followups_only:
+        prompt += "\n这批只判断对你上一条回复的续问，可用原因只有 FOLLOW_UP。"
     catalog = (
         sticker_catalog(event=latest) if random() < config.chat_sticker_chance else {}
     )
@@ -1397,18 +1404,12 @@ async def _choose_group_topic_reply(
             "制作举牌、表扬或喜报时用 <STICKER:候选名|一句短配字>。"
             f"候选为 {'、'.join(catalog)}。"
         )
-    topic_context: dict[str, object] = {
-        "近期群聊资料": history,
-        "本轮候选消息": events,
-    }
     response = await model.with_options(max_retries=0).chat.completions.create(
         model=config.chat_model,
         messages=[
             {"role": "system", "content": prompt},
-            {
-                "role": "user",
-                "content": json.dumps(topic_context, ensure_ascii=False),
-            },
+            *history,
+            {"role": "user", "content": json.dumps(events, ensure_ascii=False)},
         ],
         max_tokens=128,
         extra_body=reasoning_options(config.chat_model),
@@ -1427,14 +1428,9 @@ async def _choose_group_topic_reply(
     )
     if selected is None:
         return None
-    selected = replace(selected, text=strip_reply_metadata(selected.text))
-    if not await _review_group_topic_reply(
-        model,
-        topic_context,
-        selected,
-        batch_positions[selected.event.message_id],
-    ):
+    if followups_only and selected.intent != "FOLLOW_UP":
         return None
+    selected = replace(selected, text=strip_reply_metadata(selected.text))
     caption, sticker_id, _ = split_group_sticker(selected.text)
     if sticker_id is not None and sticker_id in catalog:
         return selected
@@ -1449,7 +1445,8 @@ async def _choose_current_group_topic(
     deadline: float,
 ) -> GroupTopicReply | None:
     selected = await asyncio.wait_for(
-        _choose_group_topic_reply(bot, batch), timeout=_remaining(deadline)
+        _choose_group_topic_reply(bot, batch, followups_only=topic.followups_only),
+        timeout=_remaining(deadline),
     )
     if topic.interrupted or _group_requests.get(key):
         return None
@@ -1461,7 +1458,8 @@ async def _choose_current_group_topic(
         # Preserve the old target so the model can tell if the topic moved on.
         recent.insert(0, selected.event)
     selected = await asyncio.wait_for(
-        _choose_group_topic_reply(bot, recent), timeout=_remaining(deadline)
+        _choose_group_topic_reply(bot, recent, followups_only=topic.followups_only),
+        timeout=_remaining(deadline),
     )
     # A message that arrived during rechecking belongs to the next round.
     return None if topic.events else selected
@@ -1473,7 +1471,7 @@ async def _send_group_topic_choice(
     topic: GroupTopic,
     selected: GroupTopicReply,
     deadline: float,
-) -> None:
+) -> bool:
     if selected.intent in {"GROUP_CALL", "INTEREST"}:
         chance = (
             config.group_call_reply_chance
@@ -1481,7 +1479,7 @@ async def _send_group_topic_choice(
             else config.group_public_topic_reply_chance
         )
         if random() >= chance:
-            return
+            return False
     topic.sending = True
     event = selected.event
     text, sticker_id, caption = split_group_sticker(selected.text)
@@ -1498,11 +1496,11 @@ async def _send_group_topic_choice(
                 timeout=max(0, _remaining(deadline) - _GROUP_SEND_RESERVE_SECONDS),
             )
         if not text and sticker is None:
-            return
+            return False
     messages = await _reply_messages(
         text, [], speak=False, deadline=deadline, sticker=sticker
     )
-    await _send_reply(bot, event, state, messages, deadline)
+    return await _send_reply(bot, event, state, messages, deadline)
 
 
 async def _run_group_topic(
@@ -1513,8 +1511,7 @@ async def _run_group_topic(
     budget: float,
 ) -> None:
     batch = await topic.collect()
-    first_event = topic.first_event if isinstance(topic, GroupTopic) else None
-    deadline = _group_deadline(first_event or batch[0], budget)
+    deadline = _group_deadline(batch[-1], budget)
     if not _remaining(deadline):
         return
     lock = _conversation_locks.setdefault(key, asyncio.Lock())
@@ -1525,8 +1522,15 @@ async def _run_group_topic(
             )
             if selected is None or topic.interrupted or _group_requests.get(key):
                 return
-            if _remaining(deadline):
-                await _send_group_topic_choice(bot, state, topic, selected, deadline)
+            if _remaining(deadline) and await _send_group_topic_choice(
+                bot, state, topic, selected, deadline
+            ):
+                _group_topic_cooldowns.add(key)
+                asyncio.get_running_loop().call_later(
+                    config.group_topic_cooldown_seconds,
+                    _group_topic_cooldowns.discard,
+                    key,
+                )
     except asyncio.TimeoutError:
         logger.info("群聊 {} 的主动接话超过时限", batch[-1].group_id)
     except (APIError, ActionFailed, ValueError) as exc:
@@ -1539,16 +1543,23 @@ async def _run_pending_group_topic(
     key: str,
     pending: list[GroupMessageEvent],
 ) -> list[GroupMessageEvent]:
-    budget = config.group_optional_reply_timeout_seconds
+    budget = min(
+        config.group_reply_timeout_seconds,
+        config.group_optional_reply_timeout_seconds,
+    )
     if not _remaining(_group_deadline(pending[-1], budget)):
         return []
     if not any(
         _group_audience(item) in {"open", "mixed", "ambiguous"} for item in pending
     ):
         return []
+    followups_only = key in _group_topic_cooldowns or key in _group_intent_cooldowns
+    if followups_only and not any(_can_follow_up(item) for item in pending):
+        return []
     topic = GroupTopic(
         quiet_seconds=config.group_topic_quiet_seconds,
         max_wait_seconds=config.group_topic_max_wait_seconds,
+        followups_only=followups_only,
     )
     for item in pending:
         topic.add(item)
@@ -1561,6 +1572,13 @@ async def _run_pending_group_topic(
             raise
     finally:
         del _group_topics[key]
+        if not followups_only:
+            _group_intent_cooldowns.add(key)
+            asyncio.get_running_loop().call_later(
+                config.group_intent_pause_seconds,
+                _group_intent_cooldowns.discard,
+                key,
+            )
     if topic.interrupted or topic.collecting:
         return []
     return topic.recent_messages()
