@@ -29,6 +29,7 @@ class TopicBatchTests(IsolatedAsyncioTestCase):
 
         batch = await asyncio.wait_for(topic.collect(), timeout=0.1)
         self.assertEqual([event.message_id for event in batch], list(range(4, 12)))
+        self.assertEqual(topic.first_event.message_id, 0)
         self.assertEqual(topic.recent_messages(), [])
 
     async def test_keeps_a_bounded_new_batch_while_the_quote_is_being_decided(

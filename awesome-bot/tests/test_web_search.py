@@ -71,7 +71,7 @@ class WebSearchTests(IsolatedAsyncioTestCase):
             patch.object(_WEB_HTTP, "AsyncClient", return_value=http),
         ):
             text, _, _ = await agent._reply_to_messages(
-                Mock(), event, [event], mode="text", must_reply=False,
+                Mock(), event, [event], agent._ReplyOptions(mode="text"),
             )
 
         initial, summary, _ = complete.await_args_list

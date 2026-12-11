@@ -372,7 +372,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             await group_reply.track_group_activity(event, {})
         topic = Mock(
             collect=AsyncMock(return_value=[question]),
-            events=later,
+            events=later.copy(),
             interrupted=False,
             recent_messages=Mock(return_value=later.copy()),
         )
@@ -440,6 +440,130 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         self.assertEqual(choose.await_count, 2)
         send.assert_not_awaited()
 
+    async def test_new_message_after_silent_decision_gets_its_own_turn(self) -> None:
+        message = Message("大家怎么看这个方案？")
+        first = GroupMessageEvent.model_construct(
+            self_id=123,
+            group_id=20,
+            user_id=555,
+            message_id=10,
+            time=int(time()),
+            message=message,
+            original_message=message,
+        )
+        next_event = first.model_copy(update={"message_id": 11})
+        key = "123:group:20"
+        calls = 0
+
+        async def decide(
+            _bot: Bot, _batch: list[GroupMessageEvent]
+        ) -> group_reply.GroupTopicReply | None:
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                agent._group_topics[key].add(next_event)
+                return None
+            return group_reply.GroupTopicReply(next_event, "我也想听听", "INTEREST")
+
+        with (
+            patch.object(agent, "client", Mock()),
+            patch.object(agent, "_group_topics", {}),
+            patch.object(agent.config, "group_topic_quiet_seconds", 0),
+            patch.object(agent.config, "group_topic_max_wait_seconds", 0),
+            patch.object(agent, "_choose_group_topic_reply", side_effect=decide),
+            patch.object(agent, "_reply_messages", AsyncMock(return_value=[message])),
+            patch.object(agent, "_send_reply", AsyncMock()) as send,
+            patch.object(agent, "random", return_value=0),
+        ):
+            await agent._handle_group_topic(Mock(), first, {}, key)
+
+        self.assertEqual(calls, 2)
+        send.assert_awaited_once()
+
+    async def test_new_message_during_recheck_is_not_lost(self) -> None:
+        message = Message("大家怎么看这个方案？")
+        first = GroupMessageEvent.model_construct(
+            self_id=123,
+            group_id=20,
+            user_id=555,
+            message_id=10,
+            time=int(time()),
+            message=message,
+            original_message=message,
+        )
+        second = first.model_copy(update={"message_id": 11})
+        third = first.model_copy(update={"message_id": 12})
+        key = "123:group:20"
+        seen: list[list[int]] = []
+        second_round = 2
+
+        async def decide(
+            _bot: Bot, batch: list[GroupMessageEvent]
+        ) -> group_reply.GroupTopicReply:
+            seen.append([item.message_id for item in batch])
+            if len(seen) == 1:
+                agent._group_topics[key].add(second)
+                target = first
+            elif len(seen) == second_round:
+                agent._group_topics[key].add(third)
+                target = second
+            else:
+                target = third
+            return group_reply.GroupTopicReply(target, "我也觉得可以", "INTEREST")
+
+        with (
+            patch.object(agent, "client", Mock()),
+            patch.object(agent, "_group_topics", {}),
+            patch.object(agent.config, "group_topic_quiet_seconds", 0),
+            patch.object(agent.config, "group_topic_max_wait_seconds", 0),
+            patch.object(agent, "_choose_group_topic_reply", side_effect=decide),
+            patch.object(agent, "_reply_messages", AsyncMock(return_value=[message])),
+            patch.object(agent, "_send_reply", AsyncMock()) as send,
+            patch.object(agent, "random", return_value=0),
+        ):
+            await agent._handle_group_topic(Mock(), first, {}, key)
+
+        self.assertEqual(seen, [[10], [10, 11], [12]])
+        send.assert_awaited_once()
+
+    async def test_message_during_send_starts_a_new_group_turn(self) -> None:
+        message = Message("大家聊聊这个吧")
+        first = GroupMessageEvent.model_construct(
+            self_id=123,
+            group_id=20,
+            user_id=555,
+            message_id=10,
+            time=int(time()),
+            message=message,
+            original_message=message,
+        )
+        second = first.model_copy(update={"message_id": 11})
+        key = "123:group:20"
+
+        async def decide(
+            _bot: Bot, batch: list[GroupMessageEvent]
+        ) -> group_reply.GroupTopicReply:
+            return group_reply.GroupTopicReply(batch[-1], "可以呀", "INTEREST")
+
+        async def send(*_args: object) -> bool:
+            if sent.await_count == 1:
+                agent._group_topics[key].add(second)
+            return True
+
+        with (
+            patch.object(agent, "client", Mock()),
+            patch.object(agent, "_group_topics", {}),
+            patch.object(agent.config, "group_topic_quiet_seconds", 0),
+            patch.object(agent.config, "group_topic_max_wait_seconds", 0),
+            patch.object(agent, "_choose_group_topic_reply", side_effect=decide),
+            patch.object(agent, "_reply_messages", AsyncMock(return_value=[message])),
+            patch.object(agent, "_send_reply", side_effect=send) as sent,
+            patch.object(agent, "random", return_value=0),
+        ):
+            await agent._handle_group_topic(Mock(), first, {}, key)
+
+        self.assertEqual(sent.await_count, 2)
+
     async def test_group_call_draws_once_after_rechecking_a_busy_batch(self) -> None:
         message = Message("来冒个泡呗，还有谁在线")
         event = GroupMessageEvent.model_construct(
@@ -457,7 +581,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             with self.subTest(draw=draw):
                 topic = Mock(
                     collect=AsyncMock(return_value=[event]),
-                    events=later,
+                    events=later.copy(),
                     interrupted=False,
                     recent_messages=Mock(return_value=later.copy()),
                 )
@@ -949,8 +1073,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 Mock(),
                 event,
                 [event],
-                mode="text",
-                must_reply=False,
+                agent._ReplyOptions(mode="text"),
             )
 
         self.assertEqual(result, (draft, [], None))
@@ -1013,8 +1136,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 Mock(),
                 event,
                 [event],
-                mode="text",
-                must_reply=False,
+                agent._ReplyOptions(mode="text"),
             )
         self.assertEqual(result, (draft, [], None))
         self.assertIn("[语音未识别]", answer.await_args.args[1][-1]["content"])
@@ -1062,8 +1184,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                     Mock(),
                     current,
                     [current],
-                    mode="text",
-                    must_reply=False,
+                    agent._ReplyOptions(mode="text"),
                 )
 
         self.assertEqual(visual.await_count, 2)
@@ -1108,8 +1229,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 Mock(),
                 event,
                 [event],
-                mode="text",
-                must_reply=True,
+                agent._ReplyOptions(mode="text", must_reply=True),
             )
         messages = answer.await_args.args[1]
         self.assertNotIn(alias, messages[0]["content"])
@@ -1205,9 +1325,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 Mock(),
                 messages,
                 "先把这句发出去",
-                has_sticker=False,
-                mentions=[],
-                deadline=0,
+                agent._ReviewOptions(has_sticker=False, mentions=[], deadline=0),
             )
         self.assertEqual(final, "先把这句发出去")
         model.with_options.assert_not_called()
@@ -1285,8 +1403,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 Mock(),
                 event,
                 [event],
-                mode="text",
-                must_reply=True,
+                agent._ReplyOptions(mode="text", must_reply=True),
             )
         resolve.assert_awaited_once()
         self.assertEqual(complete.await_count, 3)
@@ -1328,10 +1445,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             bot,
             event,
             [event],
-            mode="text",
-            must_reply=True,
-            group_turn=None,
-            deadline=ANY,
+            agent._ReplyOptions(mode="text", must_reply=True, deadline=ANY),
         )
         bot.send.assert_awaited_once()
         acknowledge.assert_awaited_once()
@@ -1489,16 +1603,12 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             first = await agent._generate_reply(
                 Mock(),
                 [event],
-                deadline=None,
-                mode="text",
-                group_turn=previous,
+                agent._ReplyOptions(mode="text", group_turn=previous),
             )
             second = await agent._generate_reply(
                 Mock(),
                 [event],
-                deadline=None,
-                mode="text",
-                group_turn=previous,
+                agent._ReplyOptions(mode="text", group_turn=previous),
             )
         self.assertEqual(first, ("我冒个泡", [], False, None))
         self.assertIsNone(second)
@@ -1583,7 +1693,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             bot.send.assert_not_awaited()
 
             await agent.handle_chat(bot, event, {})
-            self.assertTrue(reply.await_args.kwargs["must_reply"])
+            self.assertTrue(reply.await_args.args[3].must_reply)
             sent_text = "".join(
                 call.args[1].extract_plain_text() for call in bot.send.await_args_list
             )
@@ -1615,7 +1725,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             ),
         ):
             draft = await agent._generate_reply(
-                Mock(), [event], deadline=None, mode="sticker"
+                Mock(), [event], agent._ReplyOptions(mode="sticker")
             )
         self.assertEqual(draft, ("", [], False, sticker))
 
@@ -1752,10 +1862,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                     bot,
                     event,
                     [event],
-                    mode=mode,
-                    must_reply=False,
-                    group_turn=None,
-                    deadline=None,
+                    agent._ReplyOptions(mode=mode),
                 )
                 bot.send.assert_awaited_once()
                 self.assertEqual(list(bot.send.await_args.args[1]), expected)

@@ -118,16 +118,17 @@ class GroupTopic:
     )
     opened_at: float = field(default_factory=lambda: asyncio.get_running_loop().time())
     last_arrival: float = 0.0
-    quiet_seconds: float = 1.5
+    quiet_seconds: float = 0.8
     max_wait_seconds: float = 3.0
     task: asyncio.Task[None] | None = None
+    first_event: GroupMessageEvent | None = None
     collecting: bool = True
     sending: bool = False
     interrupted: bool = False
 
     def add(self, event: GroupMessageEvent) -> None:
-        if self.sending:
-            return
+        if self.first_event is None:
+            self.first_event = event
         self.events.append(event)
         if self.collecting:
             self.last_arrival = asyncio.get_running_loop().time()

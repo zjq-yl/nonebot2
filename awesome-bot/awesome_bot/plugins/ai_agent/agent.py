@@ -30,6 +30,8 @@ from openai import APIError, AsyncOpenAI
 from openai.types.chat import (
     ChatCompletionFunctionToolParam,
     ChatCompletionMessageParam,
+    ChatCompletionMessageToolCallUnion,
+    ChatCompletionToolUnionParam,
 )
 
 from .chat_deletion import install_chat_deletion
@@ -81,6 +83,7 @@ from .media.image_ocr import attached_images, collect_image_text
 from .media.sticker_vision import describe_sticker
 from .media.stickers import (
     STICKER_TOOL_NAME,
+    Sticker,
     is_sticker_invitation,
     is_sticker_reaction,
     media_hints,
@@ -140,6 +143,21 @@ class _RecentGroupReply:
 class _Specialists:
     planning: bool = False
     public_life: bool = False
+
+
+@dataclass(frozen=True)
+class _ReplyOptions:
+    mode: "_ReplyMode"
+    must_reply: bool = False
+    group_turn: _RecentGroupReply | None = None
+    deadline: float | None = None
+
+
+@dataclass(frozen=True)
+class _ReviewOptions:
+    has_sticker: bool
+    mentions: Sequence[int]
+    deadline: float | None
 
 
 config = get_plugin_config(Config)
@@ -350,11 +368,12 @@ chat = on_message(rule=_should_answer, priority=99, block=True)
 
 @sleeping_messages.handle()
 async def hold_sleeping_message(event: MessageEvent) -> None:
-    if isinstance(event, PrivateMessageEvent) or (
+    if not (isinstance(event, PrivateMessageEvent) or (
         isinstance(event, GroupMessageEvent) and _is_directed_group_message(event)
-    ):
-        if wake_at := sleeping_for(event):
-            await remember_sleep_message(event, wake_at)
+    )):
+        return
+    if wake_at := sleeping_for(event):
+        await remember_sleep_message(event, wake_at)
 
 
 @dataclass
@@ -476,6 +495,56 @@ async def _call_tool(
     raise ValueError("模型请求了未知工具")
 
 
+def _answer_tools(
+    event: MessageEvent,
+    *,
+    allow_sticker: bool,
+    specialists: _Specialists,
+) -> tuple[list[ChatCompletionToolUnionParam], dict[str, Sticker]]:
+    tools = [*TOOLS, TIME_TOOL, *_planning_tools(event, allowed=specialists.planning)]
+    if web_search_available(config):
+        tools.append(WEB_SEARCH_TOOL)
+    tools.extend(available_persona_tools(event, public_life=specialists.public_life))
+    if isinstance(event, GroupMessageEvent):
+        tools.append(MENTION_TOOL)
+    catalog = sticker_catalog(event=event) if allow_sticker else {}
+    if catalog:
+        tools.append(sticker_tool(catalog))
+    return tools, catalog
+
+
+def _next_tool_choice(
+    turn: int,
+    called: set[str],
+    catalog: dict[str, Sticker],
+    sticker: MessageSegment | None,
+) -> Literal["auto", "none"]:
+    # 角色经历可先查再追加，普通聊天检索仍用一次工具回合。
+    follow_up = (
+        turn == 0
+        and bool({"recall_life", TIME_TOOL_NAME, PLAN_TOOL_NAME} & called)
+        and "remember_life" not in called
+    )
+    may_choose_sticker = (
+        turn == 0
+        and bool(catalog)
+        and sticker is None
+        and STICKER_TOOL_NAME not in called
+    )
+    return "auto" if follow_up or may_choose_sticker else "none"
+
+
+def _tool_arguments(
+    call: ChatCompletionMessageToolCallUnion,
+) -> tuple[str, dict[str, object]]:
+    if call.type != "function":
+        raise ValueError("模型请求了未知工具")
+    arguments = json.loads(call.function.arguments)
+    if not isinstance(arguments, dict):
+        raise TypeError("工具参数格式错误")
+    return call.function.name, arguments
+
+
 async def _answer(
     bot: Bot,
     messages: list[ChatCompletionMessageParam],
@@ -488,15 +557,9 @@ async def _answer(
     if client is None:
         return None, [], None
     specialists = specialists or _Specialists()
-    tools = [*TOOLS, TIME_TOOL, *_planning_tools(event, allowed=specialists.planning)]
-    if web_search_available(config):
-        tools.append(WEB_SEARCH_TOOL)
-    tools.extend(available_persona_tools(event, public_life=specialists.public_life))
-    if isinstance(event, GroupMessageEvent):
-        tools.append(MENTION_TOOL)
-    catalog = sticker_catalog(event=event) if allow_sticker else {}
-    if catalog:
-        tools.append(sticker_tool(catalog))
+    tools, catalog = _answer_tools(
+        event, allow_sticker=allow_sticker, specialists=specialists
+    )
     model_client = (
         client.with_options(max_retries=0)
         if isinstance(event, GroupMessageEvent)
@@ -522,12 +585,7 @@ async def _answer(
         )
         called = set()
         for index, call in enumerate(reply.tool_calls):
-            if call.type != "function":
-                raise ValueError("模型请求了未知工具")
-            name = call.function.name
-            arguments = json.loads(call.function.arguments)
-            if not isinstance(arguments, dict):
-                raise TypeError("工具参数格式错误")
+            name, arguments = _tool_arguments(call)
             if name == STICKER_TOOL_NAME and catalog:
                 if sticker is None:
                     sticker = await select_sticker(
@@ -556,40 +614,42 @@ async def _answer(
             )
         if sticker is not None and called == {STICKER_TOOL_NAME}:
             return reply.content, mentions, sticker
-        # 角色经历可先查再追加，普通聊天检索仍用一次工具回合。
-        follow_up = (
-            turn == 0
-            and (
-                "recall_life" in called
-                or TIME_TOOL_NAME in called
-                or PLAN_TOOL_NAME in called
-            )
-            and "remember_life" not in called
-        )
-        may_choose_sticker = (
-            turn == 0
-            and bool(catalog)
-            and sticker is None
-            and STICKER_TOOL_NAME not in called
-        )
-        tool_choice = "auto" if follow_up or may_choose_sticker else "none"
+        tool_choice = _next_tool_choice(turn, called, catalog, sticker)
     return None, mentions, sticker
+
+
+def _reviewed_text(checked: str, draft: str, routing: list[str]) -> str:
+    if checked.startswith(_REPLY_GOAL_PREFIX):
+        checked = checked.partition("\n")[2].lstrip()
+    if checked == "<OK>" or not checked.startswith(_FINAL_REPLY_PREFIX):
+        return draft
+    revised = checked.removeprefix(_FINAL_REPLY_PREFIX).removesuffix("</FINAL>").strip()
+    reserved = (
+        *_REPLY_ROUTING_PREFIXES,
+        _CHECK_REPLY_PREFIX,
+        _REPLY_GOAL_PREFIX,
+        _FINAL_REPLY_PREFIX,
+        _NO_REPLY,
+        _ASK_CALLER_PREFIX,
+    )
+    if not revised or revised.startswith(reserved):
+        return draft
+    return "\n".join([*routing, revised])
 
 
 async def _review_reply(
     event: MessageEvent,
     messages: list[ChatCompletionMessageParam],
     draft: str,
-    *,
-    has_sticker: bool,
-    mentions: Sequence[int],
-    deadline: float | None,
+    options: _ReviewOptions,
 ) -> str:
     """复核发送前的正文，并保留原回复已有的接话和发送标记。"""
     model = client
     timeout = _REPLY_REVIEW_SECONDS
-    if deadline is not None:
-        timeout = min(timeout, _remaining(deadline) - _GROUP_SEND_RESERVE_SECONDS)
+    if options.deadline is not None:
+        timeout = min(
+            timeout, _remaining(options.deadline) - _GROUP_SEND_RESERVE_SECONDS
+        )
     if model is None or timeout < _MIN_REPLY_REVIEW_SECONDS:
         return draft
     body = draft
@@ -628,8 +688,8 @@ async def _review_reply(
     observation = {
         "候选回复": body,
         "发言者直接提及本账号": addressed_to_bot,
-        "已选好表情": has_sticker,
-        "将提醒的QQ": list(mentions),
+        "已选好表情": options.has_sticker,
+        "将提醒的QQ": list(options.mentions),
     }
     review_input = json.dumps(observation, ensure_ascii=False)
     context: list[ChatCompletionMessageParam] = [
@@ -656,24 +716,7 @@ async def _review_reply(
     if not response.choices or response.choices[0].finish_reason == "length":
         return draft
     checked = (response.choices[0].message.content or "").strip()
-    if checked.startswith(_REPLY_GOAL_PREFIX):
-        checked = checked.partition("\n")[2].lstrip()
-    if checked == "<OK>":
-        return draft
-    if not checked.startswith(_FINAL_REPLY_PREFIX):
-        return draft
-    revised = checked.removeprefix(_FINAL_REPLY_PREFIX).removesuffix("</FINAL>").strip()
-    reserved = (
-        *_REPLY_ROUTING_PREFIXES,
-        _CHECK_REPLY_PREFIX,
-        _REPLY_GOAL_PREFIX,
-        _FINAL_REPLY_PREFIX,
-        _NO_REPLY,
-        _ASK_CALLER_PREFIX,
-    )
-    if not revised or revised.startswith(reserved):
-        return draft
-    return "\n".join([*routing, revised])
+    return _reviewed_text(checked, draft, routing)
 
 
 def _format_context_message(event: MessageEvent, content: str) -> str:
@@ -723,27 +766,12 @@ async def _describe_latest_media(
     return None
 
 
-async def _reply_to_messages(
+async def _batch_lines(
     bot: Bot,
-    event: MessageEvent,
     batch: Sequence[MessageEvent],
-    *,
-    mode: _ReplyMode,
-    must_reply: bool,
-    group_turn: _RecentGroupReply | None = None,
-    deadline: float | None = None,
-) -> tuple[str | None, list[int], MessageSegment | None]:
-    """先并行准备会话和媒体资料，再生成正文并按当前预算复核。"""
-    history, image_text, vision = await asyncio.gather(
-        load_history(
-            event,
-            config.chat_history_limit,
-            config.chat_history_max_chars,
-            batch_message_ids={item.message_id for item in batch},
-        ),
-        collect_image_text(bot, batch),
-        _describe_latest_media(bot, batch),
-    )
+    image_text: dict[int, str],
+    vision: tuple[MessageEvent, str] | None,
+) -> list[str]:
     lines = []
     for item in batch:
         content = (
@@ -772,6 +800,17 @@ async def _reply_to_messages(
                 content = f"{content}\n[语音未识别]".strip()
         lines.append(_format_context_message(item, content))
 
+    return lines
+
+
+async def _base_reply_prompt(
+    event: MessageEvent,
+    batch: Sequence[MessageEvent],
+    lines: list[str],
+    options: _ReplyOptions,
+) -> tuple[str, bool]:
+    group_turn = options.group_turn
+    must_reply = options.must_reply
     personality = await load_personality(event.self_id)
     now = time()
     trusted = can_share_personal_details(event)
@@ -846,6 +885,17 @@ async def _reply_to_messages(
             "资料不一致、没有结果或搜索失败时说明证据不足，按现有依据回答。"
             "联网结果适合用文字回复，方便对方查看来源。"
         )
+    return prompt, allow_public_life
+
+
+def _conversation_reply_prompt(
+    prompt: str,
+    event: MessageEvent,
+    batch: Sequence[MessageEvent],
+    options: _ReplyOptions,
+) -> str:
+    mode = options.mode
+    must_reply = options.must_reply
     if must_reply:
         prompt += "\n这条消息要直接回应对方发来的内容。手头有事时也可以先回一两句。"
     elif _can_ignore_sticker_batch(batch):
@@ -877,6 +927,16 @@ async def _reply_to_messages(
             "\n如果觉得一个表情比文字更贴切，可以主动选一个，或用模板做一张。"
             "只想用表情接话时，调用表情工具即可。"
         )
+    return prompt
+
+
+def _group_reply_prompt(
+    prompt: str,
+    event: MessageEvent,
+    lines: list[str],
+    options: _ReplyOptions,
+) -> str:
+    group_turn = options.group_turn
     if isinstance(event, GroupMessageEvent):
         target = "本条消息的匿名发送者" if event.anonymous else f"QQ {event.user_id}"
         prompt += f"\n\n本条群消息的发送者是{target}。"
@@ -918,6 +978,33 @@ async def _reply_to_messages(
             hints = {name: sorted(people) for name, people in names.items()}
             lines.insert(0, f"[本群称呼线索] {json.dumps(hints, ensure_ascii=False)}")
             prompt += "\n多人共用本群资料里的称呼时，结合引用、@ 和上下文确认。"
+    return prompt
+
+
+async def _reply_to_messages(
+    bot: Bot,
+    event: MessageEvent,
+    batch: Sequence[MessageEvent],
+    options: _ReplyOptions,
+) -> tuple[str | None, list[int], MessageSegment | None]:
+    """先并行准备会话和媒体资料，再生成正文并按当前预算复核。"""
+    history, image_text, vision = await asyncio.gather(
+        load_history(
+            event,
+            config.chat_history_limit,
+            config.chat_history_max_chars,
+            batch_message_ids={item.message_id for item in batch},
+        ),
+        collect_image_text(bot, batch),
+        _describe_latest_media(bot, batch),
+    )
+    lines = await _batch_lines(bot, batch, image_text, vision)
+    prompt, allow_public_life = await _base_reply_prompt(event, batch, lines, options)
+    prompt = _conversation_reply_prompt(prompt, event, batch, options)
+    prompt = _group_reply_prompt(prompt, event, lines, options)
+    mode = options.mode
+    must_reply = options.must_reply
+    deadline = options.deadline
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": prompt},
         *history,
@@ -940,9 +1027,7 @@ async def _reply_to_messages(
                 event,
                 messages,
                 text,
-                has_sticker=sticker is not None,
-                mentions=mentions,
-                deadline=deadline,
+                _ReviewOptions(sticker is not None, mentions, deadline),
             )
         if text and text != _NO_REPLY:
             text = append_search_sources(text, messages)
@@ -971,21 +1056,52 @@ async def _draft_acknowledgement(
     )
 
 
+def _normalize_reply_draft(
+    text: str | None,
+    mentions: list[int],
+    sticker: MessageSegment | None,
+    options: _ReplyOptions,
+) -> tuple[tuple[str, list[int], bool, MessageSegment | None] | None, bool]:
+    text = (text or "").strip()
+    if options.group_turn is not None:
+        if text.startswith(_GROUP_CALL_PREFIX):
+            if (
+                not config.group_proactive_reply_enabled
+                or random() >= config.group_call_reply_chance
+            ):
+                return None, True
+            text = text.removeprefix(_GROUP_CALL_PREFIX).lstrip()
+        elif text.startswith(_CONTINUE_GROUP_TURN):
+            text = text.removeprefix(_CONTINUE_GROUP_TURN).lstrip()
+        else:
+            return None, True
+    speak = options.mode == "voice" or (
+        options.mode == "auto_voice" and text.startswith(_VOICE_REPLY_PREFIX)
+    )
+    text = text.removeprefix(_VOICE_REPLY_PREFIX).strip()
+    header, separator, body = text.partition("\n")
+    if header.rstrip() == _TEXT_BURST_PREFIX and separator:
+        text = f"{_TEXT_BURST_PREFIX}\n{strip_reply_metadata(body.lstrip())}".rstrip()
+    else:
+        text = strip_reply_metadata(text)
+    if sticker is not None:
+        caption = "" if text in {_NO_REPLY, _TEXT_BURST_PREFIX} else text
+        return (caption, mentions, False, sticker), False
+    if text not in {"", _NO_REPLY, _TEXT_BURST_PREFIX, _ASK_CALLER_PREFIX}:
+        return (text, mentions, speak, None), False
+    return None, False
+
+
 async def _generate_reply(
     bot: Bot,
     batch: Sequence[MessageEvent],
-    *,
-    deadline: float | None,
-    mode: _ReplyMode,
-    must_reply: bool = False,
-    group_turn: _RecentGroupReply | None = None,
+    options: _ReplyOptions,
 ) -> tuple[str, list[int], bool, MessageSegment | None] | None:
+    deadline = options.deadline
+    must_reply = options.must_reply
     event = batch[-1]
     if client is None:
         return None
-    speak = mode == "voice"
-
-    auto_voice = mode == "auto_voice"
     try:
         timeout = _ADMIN_REPLY_TIMEOUT if must_reply else None
         if deadline is not None:
@@ -995,13 +1111,7 @@ async def _generate_reply(
             review_deadline = asyncio.get_running_loop().time() + timeout
         text, mentions, sticker = await asyncio.wait_for(
             _reply_to_messages(
-                bot,
-                event,
-                batch,
-                mode=mode,
-                must_reply=must_reply,
-                group_turn=group_turn,
-                deadline=review_deadline,
+                bot, event, batch, replace(options, deadline=review_deadline)
             ),
             timeout=timeout,
         )
@@ -1012,33 +1122,11 @@ async def _generate_reply(
             raise asyncio.TimeoutError from exc
         logger.exception("聊天或记忆检索失败")
     else:
-        text = (text or "").strip()
-        if group_turn is not None:
-            if text.startswith(_GROUP_CALL_PREFIX):
-                if (
-                    not config.group_proactive_reply_enabled
-                    or random() >= config.group_call_reply_chance
-                ):
-                    return None
-                text = text.removeprefix(_GROUP_CALL_PREFIX).lstrip()
-            elif text.startswith(_CONTINUE_GROUP_TURN):
-                text = text.removeprefix(_CONTINUE_GROUP_TURN).lstrip()
-            else:
-                return None
-        speak = speak or (auto_voice and text.startswith(_VOICE_REPLY_PREFIX))
-        text = text.removeprefix(_VOICE_REPLY_PREFIX).strip()
-        header, separator, body = text.partition("\n")
-        if header.rstrip() == _TEXT_BURST_PREFIX and separator:
-            text = (
-                f"{_TEXT_BURST_PREFIX}\n{strip_reply_metadata(body.lstrip())}".rstrip()
-            )
-        else:
-            text = strip_reply_metadata(text)
-        if sticker is not None:
-            caption = "" if text in {_NO_REPLY, _TEXT_BURST_PREFIX} else text
-            return caption, mentions, False, sticker
-        if text not in {"", _NO_REPLY, _TEXT_BURST_PREFIX, _ASK_CALLER_PREFIX}:
-            return text, mentions, speak, sticker
+        draft, rejected = _normalize_reply_draft(text, mentions, sticker, options)
+        if rejected:
+            return None
+        if draft is not None:
+            return draft
     if must_reply and (
         text := await _draft_acknowledgement(
             event,
@@ -1125,6 +1213,22 @@ def _followup_delay(message: Message, deadline: float | None, pending: int) -> f
     return min(pause, max(0.0, _remaining(deadline) - reserve))
 
 
+def _send_options(
+    event: MessageEvent, state: T_State, deadline: float | None, *, sent: bool
+) -> dict[str, float | bool]:
+    options: dict[str, float | bool] = {}
+    if deadline is not None:
+        remaining = _remaining(deadline)
+        if not sent and not remaining:
+            raise asyncio.TimeoutError
+        options["_timeout"] = (
+            max(remaining, _GROUP_FOLLOWUP_SEND_TIMEOUT) if sent else remaining
+        )
+    if isinstance(event, GroupMessageEvent):
+        options["reply_message"] = not sent and should_quote_group_reply(event, state)
+    return options
+
+
 async def _send_reply(
     bot: Bot,
     event: MessageEvent,
@@ -1140,21 +1244,7 @@ async def _send_reply(
             delay = _followup_delay(message, deadline, len(messages) - index)
             await asyncio.sleep(delay)
         is_voice = any(segment.type == "record" for segment in message)
-        options = {}
-        if deadline is not None:
-            remaining = _remaining(deadline)
-            if not sent and not remaining:
-                raise asyncio.TimeoutError
-            # 第一条要及时送达。开始发送后，为剩余分条保留最小发送时限。
-            options["_timeout"] = (
-                max(remaining, _GROUP_FOLLOWUP_SEND_TIMEOUT) if sent else remaining
-            )
-        if isinstance(event, GroupMessageEvent):
-            # 群消息被刷走时只给第一条加引用，后续分条沿用同一次答复。
-            options["reply_message"] = not sent and should_quote_group_reply(
-                event,
-                state,
-            )
+        options = _send_options(event, state, deadline, sent=sent)
         try:
             delivered = await send_chat_message(bot, event, message, **options)
         except ActionFailed:
@@ -1195,7 +1285,10 @@ async def _review_group_topic_reply(
             messages=[
                 {
                     "role": "system",
-                    "content": f"{chat_privacy_context(trusted_private=False)}\n\n{instruction}",
+                    "content": (
+                        f"{chat_privacy_context(trusted_private=False)}"
+                        f"\n\n{instruction}"
+                    ),
                 },
                 {"role": "user", "content": payload},
             ],
@@ -1207,6 +1300,20 @@ async def _review_group_topic_reply(
         return False
     verdict = response.choices[0].message.content if response.choices else None
     return (verdict or "").strip() == "<SEND>"
+
+
+def _group_topic_content(
+    event: GroupMessageEvent,
+    vision: tuple[MessageEvent, str] | None,
+) -> str:
+    content = " ".join(group_message_text(event).split())[:400]
+    if hints := media_hints(event.original_message):
+        content = f"{content} {hints}".strip()
+    if event.reply and (quoted_hints := media_hints(event.reply.message)):
+        content = f"{content}\n[引用消息的媒体] {quoted_hints}"
+    if vision is not None and vision[0] is event:
+        content = f"{content}\n[媒体线索，结合发言人和上下文理解] {vision[1]}"
+    return content
 
 
 async def _choose_group_topic_reply(
@@ -1252,13 +1359,7 @@ async def _choose_group_topic_reply(
     batch_positions = {event.message_id: index for index, event in enumerate(batch, 1)}
     directory = group_people.names(latest)
     for index, event in enumerate(batch):
-        content = " ".join(group_message_text(event).split())[:400]
-        if hints := media_hints(event.original_message):
-            content = f"{content} {hints}".strip()
-        if event.reply and (quoted_hints := media_hints(event.reply.message)):
-            content = f"{content}\n[引用消息的媒体] {quoted_hints}"
-        if vision is not None and vision[0] is event:
-            content = f"{content}\n[媒体线索，结合发言人和上下文理解] {vision[1]}"
+        content = _group_topic_content(event, vision)
         aliases = names_in_text(event.get_plaintext(), directory)
         events.append(
             {
@@ -1340,6 +1441,70 @@ async def _choose_group_topic_reply(
     return replace(selected, text=caption) if caption else None
 
 
+async def _choose_current_group_topic(
+    bot: Bot,
+    key: str,
+    topic: GroupTopic,
+    batch: list[GroupMessageEvent],
+    deadline: float,
+) -> GroupTopicReply | None:
+    selected = await asyncio.wait_for(
+        _choose_group_topic_reply(bot, batch), timeout=_remaining(deadline)
+    )
+    if topic.interrupted or _group_requests.get(key):
+        return None
+    if selected is None or not topic.events:
+        return selected
+    recent = topic.recent_messages()
+    topic.events.clear()
+    if all(item.message_id != selected.event.message_id for item in recent):
+        # Preserve the old target so the model can tell if the topic moved on.
+        recent.insert(0, selected.event)
+    selected = await asyncio.wait_for(
+        _choose_group_topic_reply(bot, recent), timeout=_remaining(deadline)
+    )
+    # A message that arrived during rechecking belongs to the next round.
+    return None if topic.events else selected
+
+
+async def _send_group_topic_choice(
+    bot: Bot,
+    state: T_State,
+    topic: GroupTopic,
+    selected: GroupTopicReply,
+    deadline: float,
+) -> None:
+    if selected.intent in {"GROUP_CALL", "INTEREST"}:
+        chance = (
+            config.group_call_reply_chance
+            if selected.intent == "GROUP_CALL"
+            else config.group_public_topic_reply_chance
+        )
+        if random() >= chance:
+            return
+    topic.sending = True
+    event = selected.event
+    text, sticker_id, caption = split_group_sticker(selected.text)
+    sticker = None
+    if sticker_id is not None:
+        with suppress(asyncio.TimeoutError):
+            sticker = await asyncio.wait_for(
+                select_sticker(
+                    sticker_catalog(event=event),
+                    sticker_id,
+                    event=event,
+                    caption=caption,
+                ),
+                timeout=max(0, _remaining(deadline) - _GROUP_SEND_RESERVE_SECONDS),
+            )
+        if not text and sticker is None:
+            return
+    messages = await _reply_messages(
+        text, [], speak=False, deadline=deadline, sticker=sticker
+    )
+    await _send_reply(bot, event, state, messages, deadline)
+
+
 async def _run_group_topic(
     bot: Bot,
     state: T_State,
@@ -1348,75 +1513,57 @@ async def _run_group_topic(
     budget: float,
 ) -> None:
     batch = await topic.collect()
-    deadline = _group_deadline(batch[-1], budget)
+    first_event = topic.first_event if isinstance(topic, GroupTopic) else None
+    deadline = _group_deadline(first_event or batch[0], budget)
     if not _remaining(deadline):
         return
     lock = _conversation_locks.setdefault(key, asyncio.Lock())
     try:
         async with _reply_slot(lock, deadline):
-            selected = await asyncio.wait_for(
-                _choose_group_topic_reply(bot, batch),
-                timeout=_remaining(deadline),
+            selected = await _choose_current_group_topic(
+                bot, key, topic, batch, deadline
             )
-            if topic.interrupted or _group_requests.get(key):
-                return
-            if selected is not None and topic.events:
-                recent = topic.recent_messages()
-                last_checked = topic.events[-1].message_id
-                if all(item.message_id != selected.event.message_id for item in recent):
-                    # Include the original message so new turns can confirm or supersede it.
-                    recent.insert(0, selected.event)
-                selected = await asyncio.wait_for(
-                    _choose_group_topic_reply(bot, recent),
-                    timeout=_remaining(deadline),
-                )
-                if topic.events and topic.events[-1].message_id != last_checked:
-                    # 复判期间又有人发言，旧草稿可能已被群友回答或失去时机。
-                    return
             if selected is None or topic.interrupted or _group_requests.get(key):
                 return
-            event = selected.event
-            deadline = min(deadline, _group_deadline(event, budget))
-            if not _remaining(deadline):
-                return
-            if selected.intent in {"GROUP_CALL", "INTEREST"}:
-                chance = (
-                    config.group_call_reply_chance
-                    if selected.intent == "GROUP_CALL"
-                    else config.group_public_topic_reply_chance
-                )
-                if random() >= chance:
-                    return
-            topic.sending = True
-            text, sticker_id, caption = split_group_sticker(selected.text)
-            sticker = None
-            if sticker_id is not None:
-                with suppress(asyncio.TimeoutError):
-                    sticker = await asyncio.wait_for(
-                        select_sticker(
-                            sticker_catalog(event=event),
-                            sticker_id,
-                            event=event,
-                            caption=caption,
-                        ),
-                        timeout=max(
-                            0, _remaining(deadline) - _GROUP_SEND_RESERVE_SECONDS
-                        ),
-                    )
-                if not text and sticker is None:
-                    return
-            messages = await _reply_messages(
-                text,
-                [],
-                speak=False,
-                deadline=deadline,
-                sticker=sticker,
-            )
-            await _send_reply(bot, event, state, messages, deadline)
+            if _remaining(deadline):
+                await _send_group_topic_choice(bot, state, topic, selected, deadline)
     except asyncio.TimeoutError:
         logger.info("群聊 {} 的主动接话超过时限", batch[-1].group_id)
     except (APIError, ActionFailed, ValueError) as exc:
         logger.warning("群聊话题未能完成主动接话 ({})", type(exc).__name__)
+
+
+async def _run_pending_group_topic(
+    bot: Bot,
+    state: T_State,
+    key: str,
+    pending: list[GroupMessageEvent],
+) -> list[GroupMessageEvent]:
+    budget = config.group_optional_reply_timeout_seconds
+    if not _remaining(_group_deadline(pending[-1], budget)):
+        return []
+    if not any(
+        _group_audience(item) in {"open", "mixed", "ambiguous"} for item in pending
+    ):
+        return []
+    topic = GroupTopic(
+        quiet_seconds=config.group_topic_quiet_seconds,
+        max_wait_seconds=config.group_topic_max_wait_seconds,
+    )
+    for item in pending:
+        topic.add(item)
+    _group_topics[key] = topic
+    topic.task = asyncio.create_task(_run_group_topic(bot, state, key, topic, budget))
+    try:
+        await topic.task
+    except asyncio.CancelledError:
+        if not topic.interrupted:
+            raise
+    finally:
+        del _group_topics[key]
+    if topic.interrupted or topic.collecting:
+        return []
+    return topic.recent_messages()
 
 
 async def _handle_group_topic(
@@ -1427,28 +1574,13 @@ async def _handle_group_topic(
 ) -> None:
     if client is None or _group_requests.get(key):
         return
-    budget = config.group_optional_reply_timeout_seconds
-    if not _remaining(_group_deadline(event, budget)):
-        return
-    if topic := _group_topics.get(key):
-        topic.add(event)
-        return
-    if _group_audience(event) not in {"open", "mixed", "ambiguous"}:
-        return
-    topic = GroupTopic(
-        quiet_seconds=config.group_topic_quiet_seconds,
-        max_wait_seconds=config.group_topic_max_wait_seconds,
-    )
-    topic.add(event)
-    _group_topics[key] = topic
-    topic.task = asyncio.create_task(_run_group_topic(bot, state, key, topic, budget))
-    try:
-        await topic.task
-    except asyncio.CancelledError:
-        if not topic.interrupted:
-            raise
-    finally:
-        del _group_topics[key]
+    pending = [event]
+    while pending and not _group_requests.get(key):
+        if topic := _group_topics.get(key):
+            for item in pending:
+                topic.add(item)
+            return
+        pending = await _run_pending_group_topic(bot, state, key, pending)
 
 
 def _choose_reply_mode(
@@ -1501,10 +1633,11 @@ async def _reply_directly(
     batch: Sequence[MessageEvent],
     state: T_State,
     key: str,
-    *,
-    deadline: float | None = None,
-    group_turn: _RecentGroupReply | None = None,
+    options: _ReplyOptions | None = None,
 ) -> None:
+    options = options or _ReplyOptions(mode="text")
+    deadline = options.deadline
+    group_turn = options.group_turn
     latest = batch[-1]
     voice_input = any(voice_segment(item) is not None for item in batch)
     voice_requested = any(is_voice_command(item.get_plaintext()) for item in batch)
@@ -1529,10 +1662,12 @@ async def _reply_directly(
             draft = await _generate_reply(
                 bot,
                 batch,
-                deadline=deadline,
-                mode=mode,
-                must_reply=must_reply or bool(state.get(ADMIN_BUSY_REPLY_KEY)),
-                group_turn=group_turn,
+                replace(
+                    options,
+                    mode=mode,
+                    must_reply=must_reply or bool(state.get(ADMIN_BUSY_REPLY_KEY)),
+                    group_turn=group_turn,
+                ),
             )
             if draft is None:
                 return
@@ -1568,12 +1703,12 @@ async def _reply_directly(
             isinstance(latest, GroupMessageEvent)
             and mentions_bot(latest)
             and stage != "发送"
-        ):
-            if text := await _draft_acknowledgement(
+            and (text := await _draft_acknowledgement(
                 latest,
                 "有人找你，这条消息刚才没来得及回。现在简短回应对方。",
-            ):
-                await _ask_group_caller(bot, latest, text, None)
+            ))
+        ):
+            await _ask_group_caller(bot, latest, text, None)
 
 
 @urgent_call.handle()
@@ -1592,6 +1727,21 @@ async def reply_to_urgent_call(bot: Bot, event: MessageEvent, state: T_State) ->
         await _send_reply(bot, event, state, [Message(MessageSegment.text(text))], None)
 
 
+async def _handle_private_chat(
+    bot: Bot, event: PrivateMessageEvent, state: T_State
+) -> None:
+    key = f"{event.self_id}:private:{event.user_id}"
+    batch = (
+        [event]
+        if state.get(ADMIN_BUSY_REPLY_KEY)
+        else await _collect_messages(key, event)
+    )
+    if batch is not None:
+        queue_private_messages(batch)
+        await _reply_directly(bot, batch, state, key)
+        await chat.finish()
+
+
 @chat.handle()
 async def handle_chat(bot: Bot, event: MessageEvent, state: T_State) -> None:
     if str(event.user_id) == str(event.self_id):
@@ -1603,16 +1753,7 @@ async def handle_chat(bot: Bot, event: MessageEvent, state: T_State) -> None:
             await remember_sleep_message(event, wake_at)
         return
     if isinstance(event, PrivateMessageEvent):
-        key = f"{event.self_id}:private:{event.user_id}"
-        batch = (
-            [event]
-            if state.get(ADMIN_BUSY_REPLY_KEY)
-            else await _collect_messages(key, event)
-        )
-        if batch is not None:
-            queue_private_messages(batch)
-            await _reply_directly(bot, batch, state, key)
-            await chat.finish()
+        await _handle_private_chat(bot, event, state)
         return
     if not isinstance(event, GroupMessageEvent) or state.get(FOCUS_WINDOW_KEY):
         return
@@ -1636,7 +1777,6 @@ async def handle_chat(bot: Bot, event: MessageEvent, state: T_State) -> None:
             [event],
             state,
             key,
-            deadline=deadline,
-            group_turn=group_turn,
+            _ReplyOptions(mode="text", deadline=deadline, group_turn=group_turn),
         )
     await chat.finish()

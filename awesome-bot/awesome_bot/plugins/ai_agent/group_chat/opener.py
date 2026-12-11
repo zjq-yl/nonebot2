@@ -5,6 +5,7 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime
+from random import random
 from time import time
 
 from nonebot import get_bots, get_driver, logger
@@ -107,8 +108,13 @@ class GroupOpener:
                     # 生成期间有人继续发言，从新的最后发言重新等静默。
                     continue
                 bot = get_bots().get(key[0])
-                if text and isinstance(bot, Bot) and not sleeping_until(
-                    key[0], datetime.now(BEIJING_TIME)
+                if (
+                    text
+                    and random() < self.settings.group_idle_open_chance
+                    and isinstance(bot, Bot)
+                    and not sleeping_until(
+                        key[0], datetime.now(BEIJING_TIME)
+                    )
                 ):
                     await asyncio.wait_for(
                         bot.send_group_msg(
