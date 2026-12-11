@@ -90,21 +90,21 @@ class TopicReplyTests(TestCase):
                     )
                 )
 
-    def test_only_real_followups_bypass_the_topic_cooldown(self) -> None:
+    def test_followup_requires_a_known_previous_reply(self) -> None:
         event = GroupMessageEvent.model_construct(self_id=123, message_id=10)
         self.assertEqual(
             group_reply.parse_topic_reply(
                 "<JOIN:FOLLOW_UP:1:123> 第二种可以先看引用。",
                 [event],
-                group_reply.TopicReplyPolicy({0}, {0}, followups_only=True),
+                group_reply.TopicReplyPolicy({0}, {0}),
             ),
             group_reply.GroupTopicReply(event, "第二种可以先看引用。", "FOLLOW_UP"),
         )
         self.assertIsNone(
             group_reply.parse_topic_reply(
-                "<JOIN:ABOUT_ME:1:PUBLIC> 这是我的资料助手。",
+                "<JOIN:FOLLOW_UP:1:123> 第二种可以先看引用。",
                 [event],
-                group_reply.TopicReplyPolicy({0}, {0}, followups_only=True),
+                group_reply.TopicReplyPolicy({0}, set()),
             )
         )
 

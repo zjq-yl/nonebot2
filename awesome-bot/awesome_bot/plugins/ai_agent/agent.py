@@ -160,7 +160,6 @@ _conversation_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionar
 install_chat_deletion(_conversation_locks)
 _group_requests: dict[str, int] = {}
 _group_topics: dict[str, GroupTopic] = {}
-_group_topic_cooldowns: set[str] = set()
 _recent_group_replies: dict[tuple[int, int, int], _RecentGroupReply] = {}
 _QUIET_WINDOW = 0.8
 _NO_REPLY = "<NO_REPLY>"
@@ -1217,8 +1216,6 @@ async def _review_group_topic_reply(
 async def _choose_group_topic_reply(
     bot: Bot,
     batch: Sequence[GroupMessageEvent],
-    *,
-    followups_only: bool = False,
 ) -> GroupTopicReply | None:
     """限制可回复对象，同时保留旁人的发言作为意图判断的上下文。"""
     model = client
@@ -1233,15 +1230,11 @@ async def _choose_group_topic_reply(
     ambiguous = {
         index for index, audience in enumerate(audiences) if audience == "ambiguous"
     }
-    allowed = (
-        followups
-        if followups_only
-        else {
-            index
-            for index, audience in enumerate(audiences)
-            if audience in {"open", "mixed", "ambiguous"}
-        }
-    )
+    allowed = {
+        index
+        for index, audience in enumerate(audiences)
+        if audience in {"open", "mixed", "ambiguous"}
+    }
     if not allowed:
         return None
     latest = batch[-1]
@@ -1298,8 +1291,6 @@ async def _choose_group_topic_reply(
     prompt = (
         f"{chat_prompt}\n\n你在本群的 QQ 是 {latest.self_id}。\n{GROUP_TOPIC_PROMPT}"
     )
-    if followups_only:
-        prompt += "\n这批只判断对你上一条回复的续问，可用原因只有 FOLLOW_UP。"
     catalog = (
         sticker_catalog(event=latest) if random() < config.chat_sticker_chance else {}
     )
@@ -1329,7 +1320,7 @@ async def _choose_group_topic_reply(
     selected = parse_topic_reply(
         reply,
         batch,
-        TopicReplyPolicy(allowed, followups, ambiguous, followups_only),
+        TopicReplyPolicy(allowed, followups, ambiguous),
     )
     logger.debug(
         "群聊意图判断 群={} 最新消息={} 结果={}",
@@ -1368,11 +1359,7 @@ async def _run_group_topic(
     try:
         async with _reply_slot(lock, deadline):
             selected = await asyncio.wait_for(
-                _choose_group_topic_reply(
-                    bot,
-                    batch,
-                    followups_only=topic.followups_only,
-                ),
+                _choose_group_topic_reply(bot, batch),
                 timeout=_remaining(deadline),
             )
             if topic.interrupted or _group_requests.get(key):
@@ -1384,11 +1371,7 @@ async def _run_group_topic(
                     # Include the original message so new turns can confirm or supersede it.
                     recent.insert(0, selected.event)
                 selected = await asyncio.wait_for(
-                    _choose_group_topic_reply(
-                        bot,
-                        recent,
-                        followups_only=topic.followups_only,
-                    ),
+                    _choose_group_topic_reply(bot, recent),
                     timeout=_remaining(deadline),
                 )
                 if topic.events and topic.events[-1].message_id != last_checked:
@@ -1433,13 +1416,7 @@ async def _run_group_topic(
                 deadline=deadline,
                 sticker=sticker,
             )
-            if await _send_reply(bot, event, state, messages, deadline):
-                _group_topic_cooldowns.add(key)
-                asyncio.get_running_loop().call_later(
-                    config.group_topic_cooldown_seconds,
-                    _group_topic_cooldowns.discard,
-                    key,
-                )
+            await _send_reply(bot, event, state, messages, deadline)
     except asyncio.TimeoutError:
         logger.info("群聊 {} 的主动接话超过时限", batch[-1].group_id)
     except (APIError, ActionFailed, ValueError) as exc:
@@ -1462,11 +1439,7 @@ async def _handle_group_topic(
         return
     if _group_audience(event) not in {"open", "mixed", "ambiguous"}:
         return
-    # 风险较低的续问保留入口。其他话题在忙群中合批限频。
-    followups_only = key in _group_topic_cooldowns
-    if followups_only and not _can_follow_up(event):
-        return
-    topic = GroupTopic(followups_only=followups_only)
+    topic = GroupTopic()
     topic.add(event)
     _group_topics[key] = topic
     topic.task = asyncio.create_task(_run_group_topic(bot, state, key, topic, budget))

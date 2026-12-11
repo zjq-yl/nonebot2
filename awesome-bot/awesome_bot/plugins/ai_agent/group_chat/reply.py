@@ -109,7 +109,6 @@ class TopicReplyPolicy:
     allowed: set[int]
     followups: set[int]
     ambiguous: set[int] | frozenset[int] = frozenset()
-    followups_only: bool = False
 
 
 @dataclass
@@ -122,7 +121,6 @@ class GroupTopic:
     opened_at: float = field(default_factory=lambda: asyncio.get_running_loop().time())
     last_arrival: float = 0.0
     task: asyncio.Task[None] | None = None
-    followups_only: bool = False
     collecting: bool = True
     sending: bool = False
     interrupted: bool = False
@@ -177,11 +175,13 @@ def parse_topic_reply(
     ):
         return None
     if (
-        intent == "FOLLOW_UP"
-        and (index not in policy.followups or recipient == "PUBLIC")
-    ) or (policy.followups_only and intent != "FOLLOW_UP") or (
-        index in policy.ambiguous and intent != "ASK_WHO"
-    ) or (intent == "ASK_WHO" and recipient == "PUBLIC"):
+        (
+            intent == "FOLLOW_UP"
+            and (index not in policy.followups or recipient == "PUBLIC")
+        )
+        or (index in policy.ambiguous and intent != "ASK_WHO")
+        or (intent == "ASK_WHO" and recipient == "PUBLIC")
+    ):
         return None
     event = candidates[index]
     if (intent == "ASK_WHO" and _explicit_other_addressee(event)) or (

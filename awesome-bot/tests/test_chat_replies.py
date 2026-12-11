@@ -283,7 +283,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         with (
             patch.object(bot, "call_api", send),
             patch.object(agent, "_choose_group_topic_reply", draft),
-            patch.object(agent, "_group_topic_cooldowns", set()),
             patch.object(agent, "random", return_value=0.69),
             patch.object(agent, "_remaining", return_value=1.2),
             patch.object(agent.asyncio, "sleep", pause),
@@ -298,6 +297,22 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual([call.kwargs["group_id"] for call in calls], [20])
         pause.assert_not_awaited()
+        next_message = Message("大家下一步怎么安排？")
+        next_event = event.model_copy(
+            update={
+                "message_id": 11,
+                "user_id": 777,
+                "message": next_message,
+                "original_message": next_message,
+            }
+        )
+        with (
+            patch.object(agent, "client", Mock()),
+            patch.object(agent, "_group_topics", {}),
+            patch.object(agent, "_run_group_topic", AsyncMock()) as decide,
+        ):
+            await agent._handle_group_topic(bot, next_event, {}, "123:group:20")
+        decide.assert_awaited_once()
 
     async def test_public_topic_reply_uses_configured_chance(self) -> None:
         message = Message("大家觉得这个方案怎么样？")
@@ -317,7 +332,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                     collect=AsyncMock(return_value=[event]),
                     events=[],
                     interrupted=False,
-                    followups_only=False,
                 )
                 selected = group_reply.GroupTopicReply(event, "我觉得可以", "INTEREST")
                 with (
@@ -361,7 +375,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             events=later,
             interrupted=False,
             recent_messages=Mock(return_value=later.copy()),
-            followups_only=False,
         )
         bot = Bot(Mock(), "123")
         send = AsyncMock()
@@ -375,7 +388,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         with (
             patch.object(bot, "call_api", send),
             patch.object(agent, "_choose_group_topic_reply", draft),
-            patch.object(agent, "_group_topic_cooldowns", set()),
             patch.object(agent, "random", return_value=0.69),
         ):
             await agent._run_group_topic(bot, state, "123:group:20", topic, 8)
@@ -448,7 +460,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                     events=later,
                     interrupted=False,
                     recent_messages=Mock(return_value=later.copy()),
-                    followups_only=False,
                 )
                 choose = AsyncMock(
                     return_value=group_reply.GroupTopicReply(
@@ -460,7 +471,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 bot = Mock(send=AsyncMock())
                 with (
                     patch.object(agent, "_choose_group_topic_reply", choose),
-                    patch.object(agent, "_group_topic_cooldowns", set()),
                     patch.object(agent, "random", return_value=draw) as probability,
                     patch.object(
                         agent, "_send_reply", AsyncMock(return_value=False)
@@ -528,7 +538,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             result = await agent._choose_group_topic_reply(
                 bot,
                 [elsewhere, follow_up],
-                followups_only=True,
             )
         self.assertEqual(
             result,
@@ -749,43 +758,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         self.assertEqual([item["发送者QQ"] for item in supplied], [555, 777, 555])
         self.assertTrue(all(not item["@对象QQ"] for item in supplied))
 
-    async def test_a_group_cooldown_still_allows_the_same_person_to_follow_up(
-        self,
-    ) -> None:
-        message = Message("那第二种呢")
-        event = GroupMessageEvent.model_construct(
-            self_id=123,
-            user_id=555,
-            group_id=20,
-            message_id=10,
-            time=int(time()),
-            message=message,
-            original_message=message,
-        )
-        key = "123:group:20"
-        bot = Mock()
-        run = AsyncMock()
-        with (
-            patch.object(agent, "client", Mock()),
-            patch.object(agent, "_group_topics", {}),
-            patch.object(agent, "_group_topic_cooldowns", {key}),
-            patch.object(
-                agent,
-                "_recent_group_replies",
-                {
-                    (123, 20, 555): agent._RecentGroupReply(monotonic() + 10),
-                },
-            ),
-            patch.object(agent, "_run_group_topic", run),
-        ):
-            await agent._handle_group_topic(
-                bot, event.model_copy(update={"user_id": 777}), {}, key
-            )
-            run.assert_not_awaited()
-            await agent._handle_group_topic(bot, event, {}, key)
-        run.assert_awaited_once()
-        self.assertTrue(run.await_args.args[3].followups_only)
-
     async def test_large_group_traffic_directed_at_other_people_skips_model_work(
         self,
     ) -> None:
@@ -830,7 +802,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         with (
             patch.object(agent, "client", Mock()),
             patch.object(agent, "_group_topics", {}),
-            patch.object(agent, "_group_topic_cooldowns", set()),
             patch.object(agent, "_run_group_topic", run),
         ):
             await agent._handle_group_topic(Mock(), event, {}, key)
@@ -838,7 +809,6 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 Mock(), event.model_copy(update={"message_id": 11}), {}, key
             )
         self.assertEqual(run.await_count, 2)
-        self.assertFalse(run.await_args.args[3].followups_only)
         self.assertEqual(
             run.await_args.args[4], agent.config.group_optional_reply_timeout_seconds
         )
@@ -1674,12 +1644,10 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             collect=AsyncMock(return_value=[event]),
             events=[],
             interrupted=False,
-            followups_only=False,
         )
         with (
             patch.object(bot, "call_api", send),
             patch.object(agent, "_choose_group_topic_reply", choice),
-            patch.object(agent, "_group_topic_cooldowns", set()),
             patch.object(agent, "sticker_catalog", return_value={}),
             patch.object(agent, "select_sticker", select),
             patch.object(agent, "random", return_value=0.69),
