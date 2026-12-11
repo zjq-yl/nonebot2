@@ -1400,11 +1400,14 @@ async def _run_group_topic(
             deadline = min(deadline, _group_deadline(event, budget))
             if not _remaining(deadline):
                 return
-            if (
-                selected.intent == "GROUP_CALL"
-                and random() >= config.group_call_reply_chance
-            ):
-                return
+            if selected.intent in {"GROUP_CALL", "INTEREST"}:
+                chance = (
+                    config.group_call_reply_chance
+                    if selected.intent == "GROUP_CALL"
+                    else config.group_public_topic_reply_chance
+                )
+                if random() >= chance:
+                    return
             topic.sending = True
             text, sticker_id, caption = split_group_sticker(selected.text)
             sticker = None

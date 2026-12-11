@@ -284,7 +284,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(bot, "call_api", send),
             patch.object(agent, "_choose_group_topic_reply", draft),
             patch.object(agent, "_group_topic_cooldowns", set()),
-            patch.object(agent, "random", return_value=0.75),
+            patch.object(agent, "random", return_value=0.69),
             patch.object(agent, "_remaining", return_value=1.2),
             patch.object(agent.asyncio, "sleep", pause),
         ):
@@ -298,6 +298,47 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         )
         self.assertEqual([call.kwargs["group_id"] for call in calls], [20])
         pause.assert_not_awaited()
+
+    async def test_public_topic_reply_uses_configured_chance(self) -> None:
+        message = Message("大家觉得这个方案怎么样？")
+        event = GroupMessageEvent.model_construct(
+            self_id=123,
+            user_id=555,
+            group_id=20,
+            message_id=10,
+            time=int(time()),
+            message=message,
+            original_message=message,
+        )
+        chance = agent.config.group_public_topic_reply_chance
+        for draw, expected_sends in ((chance - 0.001, 1), (chance, 0)):
+            with self.subTest(draw=draw):
+                topic = Mock(
+                    collect=AsyncMock(return_value=[event]),
+                    events=[],
+                    interrupted=False,
+                    followups_only=False,
+                )
+                selected = group_reply.GroupTopicReply(event, "我觉得可以", "INTEREST")
+                with (
+                    patch.object(
+                        agent,
+                        "_choose_group_topic_reply",
+                        AsyncMock(return_value=selected),
+                    ),
+                    patch.object(
+                        agent,
+                        "_reply_messages",
+                        AsyncMock(return_value=[message]),
+                    ),
+                    patch.object(
+                        agent, "_send_reply", AsyncMock(return_value=False)
+                    ) as send,
+                    patch.object(agent, "random", return_value=draw) as probability,
+                ):
+                    await agent._run_group_topic(Mock(), {}, "123:group:20", topic, 8)
+                probability.assert_called_once()
+                self.assertEqual(send.await_count, expected_sends)
 
     async def test_buried_question_is_kept_for_recheck_and_quoted(self) -> None:
         original = Message("怎么把这条日志打开？")
@@ -335,6 +376,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(bot, "call_api", send),
             patch.object(agent, "_choose_group_topic_reply", draft),
             patch.object(agent, "_group_topic_cooldowns", set()),
+            patch.object(agent, "random", return_value=0.69),
         ):
             await agent._run_group_topic(bot, state, "123:group:20", topic, 8)
 
@@ -1640,6 +1682,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(agent, "_group_topic_cooldowns", set()),
             patch.object(agent, "sticker_catalog", return_value={}),
             patch.object(agent, "select_sticker", select),
+            patch.object(agent, "random", return_value=0.69),
         ):
             await agent._run_group_topic(bot, {}, "123:group:20", topic, 8)
         select.assert_awaited_once_with({}, "meme_praise", event=event, caption="厉害")
