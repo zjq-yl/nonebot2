@@ -42,3 +42,13 @@ class AdminCommandTests(IsolatedAsyncioTestCase):
         with patch.object(admin, "is_admin_private", return_value=True):
             result = await admin.run_admin_command(event, "重置风格")
         self.assertIn("不会因聊天改变", result)
+
+    async def test_status_shows_whether_focus_is_scheduled_today(self) -> None:
+        event = PrivateMessageEvent.model_construct(self_id=123, user_id=555)
+        with (
+            patch.object(admin, "is_admin_private", return_value=True),
+            patch.object(admin.persona_config, "muse_auto_life_enabled", new=True),
+            patch.object(admin, "focus_window", return_value=None),
+        ):
+            result = await admin.run_admin_command(event, "状态")
+        self.assertIn("今天没有专注时段", result)

@@ -1732,7 +1732,9 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             original_message=MessageSegment.at(123) + message,
         )
         bot = Mock(send=AsyncMock())
-        reply = AsyncMock(side_effect=[("<NO_REPLY>", [], None), TimeoutError])
+        reply = AsyncMock(
+            side_effect=[("<NO_REPLY>", [], None), TimeoutError, TimeoutError]
+        )
         with (
             patch.object(agent.chat, "finish", new=AsyncMock()),
             patch.object(agent, "_recent_group_replies", {}),
@@ -1741,7 +1743,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             patch.object(
                 agent,
                 "_draft_acknowledgement",
-                AsyncMock(side_effect=["今天周二呀", "刚看到，今天周二"]),
+                AsyncMock(side_effect=["今天周二呀", "刚看到，今天周二", None]),
             ) as acknowledge,
         ):
             await agent.handle_chat(bot, event, {agent.FOCUS_WINDOW_KEY: True})
@@ -1761,7 +1763,36 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 "刚看到，今天周二",
             )
             self.assertTrue(bot.send.await_args.kwargs["at_sender"])
-            self.assertEqual(acknowledge.await_count, 2)
+            await agent.handle_chat(bot, event, {})
+            self.assertEqual(
+                bot.send.await_args.args[1].extract_plain_text(),
+                "在呢，刚刚没来得及回。",
+            )
+            self.assertEqual(acknowledge.await_count, 3)
+
+    async def test_mention_gets_an_ack_when_no_draft_is_generated(self) -> None:
+        message = Message("在吗？")
+        event = GroupMessageEvent.model_construct(
+            self_id=123,
+            user_id=555,
+            group_id=20,
+            message_id=10,
+            time=int(time()),
+            message=message,
+            original_message=MessageSegment.at(123) + message,
+        )
+        bot = Mock(send=AsyncMock())
+        with (
+            patch.object(agent.chat, "finish", new=AsyncMock()),
+            patch.object(agent, "sleeping_for", return_value=None),
+            patch.object(agent, "_generate_reply", AsyncMock(return_value=None)),
+        ):
+            await agent.handle_chat(bot, event, {})
+        bot.send.assert_awaited_once()
+        self.assertEqual(
+            bot.send.await_args.args[1].extract_plain_text(),
+            "在呢，刚刚没来得及回。",
+        )
 
     async def test_a_sticker_selected_by_the_model_can_be_the_entire_reply(
         self,

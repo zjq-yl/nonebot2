@@ -1646,6 +1646,26 @@ async def _ask_group_caller(
         _remember_group_recipient(event, text)
 
 
+async def _send_missed_group_mention(
+    bot: Bot,
+    event: MessageEvent,
+    *,
+    try_model: bool,
+) -> None:
+    if not isinstance(event, GroupMessageEvent) or not mentions_bot(event):
+        return
+    text = None
+    if try_model:
+        text = await _draft_acknowledgement(
+            event,
+            "有人找你，这条消息刚才没来得及回。现在简短回应对方。",
+        )
+    if not text:
+        logger.info("群聊 @ 消息 {} 未生成回复，发送简短应声", event.message_id)
+        text = "在呢，刚刚没来得及回。"
+    await _ask_group_caller(bot, event, text, None)
+
+
 async def _reply_directly(
     bot: Bot,
     batch: Sequence[MessageEvent],
@@ -1688,6 +1708,7 @@ async def _reply_directly(
                 ),
             )
             if draft is None:
+                await _send_missed_group_mention(bot, latest, try_model=False)
                 return
             if wake_at := sleeping_for(latest):
                 await remember_sleep_message(latest, wake_at)
@@ -1717,16 +1738,8 @@ async def _reply_directly(
         if deadline is None:
             raise
         logger.info("群聊消息 {} 在{}阶段超过回复时限", latest.message_id, stage)
-        if (
-            isinstance(latest, GroupMessageEvent)
-            and mentions_bot(latest)
-            and stage != "发送"
-            and (text := await _draft_acknowledgement(
-                latest,
-                "有人找你，这条消息刚才没来得及回。现在简短回应对方。",
-            ))
-        ):
-            await _ask_group_caller(bot, latest, text, None)
+        if stage != "发送":
+            await _send_missed_group_mention(bot, latest, try_model=True)
 
 
 @urgent_call.handle()

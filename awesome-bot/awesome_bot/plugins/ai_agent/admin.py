@@ -1,6 +1,7 @@
 """Administrator QQ commands for status, fixed persona, and project progress."""
 
 import asyncio
+from datetime import datetime
 
 from nonebot import get_plugin_config, on_command
 from nonebot.adapters.onebot.v11 import Message, MessageEvent, MessageSegment
@@ -8,6 +9,8 @@ from nonebot.params import CommandArg
 
 from .config import Config
 from .life.life_project import latest_project_report
+from .life.life_routine import focus_window
+from .life.life_sleep import BEIJING_TIME
 from .memory.persona_memory import config as persona_config
 from .memory.persona_memory import is_admin_private
 from .personality import load_personality
@@ -28,7 +31,19 @@ async def run_admin_command(event: MessageEvent, command: str) -> str:
             if persona_config.muse_auto_life_enabled
             else "定时生活记录已关闭"
         )
-        return f"群聊{group}。{schedule}。小黎的人格和风格不会因聊天改变。"
+        focus = "专注已关闭"
+        if persona_config.muse_auto_life_enabled:
+            now = datetime.now(BEIJING_TIME)
+            window = focus_window(str(event.self_id), now)
+            if window is None:
+                focus = "今天没有专注时段"
+            elif window.start <= now < window.end:
+                focus = f"正在专注，预计 {window.end:%H:%M} 结束"
+            elif now < window.start:
+                focus = f"今天 {window.start:%H:%M}—{window.end:%H:%M} 专注"
+            else:
+                focus = "今天的专注已结束"
+        return f"群聊{group}。{focus}。{schedule}。小黎的人格和风格不会因聊天改变。"
     if command == "风格":
         profile = await load_personality(event.self_id)
         return "\n".join(profile.hints()) or "小黎使用固定的人格和风格。"
