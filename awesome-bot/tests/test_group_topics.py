@@ -61,6 +61,14 @@ class TopicReplyTests(TestCase):
             ),
             group_reply.GroupTopicReply(second, "这题我遇到过。", "INTEREST"),
         )
+        self.assertEqual(
+            group_reply.parse_topic_reply(
+                "<JOIN:INTEREST:2:PUBLIC> 这题我遇到过。</JOIN>",
+                candidates,
+                group_reply.TopicReplyPolicy({1}, set()),
+            ),
+            group_reply.GroupTopicReply(second, "这题我遇到过。", "INTEREST"),
+        )
         for text in (
             "你好",
             "<NO_REPLY>",

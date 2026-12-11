@@ -166,7 +166,7 @@ def parse_topic_reply(
         return None
     intent, number, recipient, reply = match.groups()
     index = int(number) - 1
-    reply = reply.strip()
+    reply = reply.strip().removesuffix("</JOIN>").rstrip()
     if (
         index >= len(candidates)
         or index not in policy.allowed

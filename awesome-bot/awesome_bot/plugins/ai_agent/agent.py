@@ -267,11 +267,6 @@ def _remember_group_recipient(event: GroupMessageEvent, reply: str) -> None:
 
 
 def _track_group_reply(event: GroupMessageEvent, text: str) -> None:
-    recipient = (event.self_id, event.group_id, event.user_id)
-    if _can_follow_up(event) and not _is_directed_group_message(event):
-        # One unprompted continuation is enough; another needs an @.
-        _recent_group_replies.pop(recipient, None)
-        return
     _remember_group_recipient(event, text)
 
 

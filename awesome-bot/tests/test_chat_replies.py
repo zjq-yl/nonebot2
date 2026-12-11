@@ -1425,7 +1425,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
                 followup = event(2, "你好")
                 self.assertTrue(agent._should_answer(followup))
                 await agent.handle_chat(bot, followup, {})
-                self.assertFalse(agent._should_answer(event(3, "你在做什么")))
+                self.assertTrue(agent._should_answer(event(3, "你在做什么")))
                 addressed = event(4, "你在做什么", mention=123)
                 self.assertTrue(agent._should_answer(addressed))
                 await agent.handle_chat(bot, addressed, {})
@@ -1519,7 +1519,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
             clock.return_value = now + 11
             self.assertFalse(agent._can_continue_group_turn(event))
 
-    async def test_group_continuation_does_not_restart_itself(self) -> None:
+    async def test_group_continuation_keeps_context_for_another_turn(self) -> None:
         message = Message("再说一句")
         event = GroupMessageEvent.model_construct(
             self_id=123,
@@ -1540,7 +1540,7 @@ class ChatReplyTests(IsolatedAsyncioTestCase):
         ):
             self.assertTrue(agent._can_continue_group_turn(event))
             await agent._send_reply(bot, event, {}, [message], None)
-            self.assertFalse(agent._can_continue_group_turn(event))
+            self.assertTrue(agent._can_continue_group_turn(event))
 
     async def test_ordinary_mention_must_reply_only_outside_focus(self) -> None:
         message = Message("今天是星期几？")
