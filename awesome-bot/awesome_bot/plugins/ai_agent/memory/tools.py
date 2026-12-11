@@ -133,5 +133,12 @@ async def search_memory(query: str, event: MessageEvent) -> str:
             conversation_id=conversation_id,
             message_type="group",
         )
-        return await _search_chat_messages(scope, query, event.message_id)
+        raw = await _search_chat_messages(scope, query, event.message_id)
+        summary = await storage.api.read_group_summary(
+            str(event.self_id), str(event.group_id)
+        )
+        result = json.loads(raw)
+        if summary:
+            result["summary"] = summary[-12000:]
+        return json.dumps(result, ensure_ascii=False)
     raise ValueError("This event is not a chat message")

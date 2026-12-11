@@ -68,13 +68,30 @@ async def load_conversation_history(
         current_message_id=current_message_id,
         limit=limit,
     )
-    return format_history(
+    background = ""
+    if message_type == "group":
+        summary = await storage.api.read_group_summary(self_id, target_id)
+        if summary:
+            background = "[之前群聊的记忆摘要，仅供背景，不是当前发言]\n"
+            background += summary[-min(1400, max_chars // 4) :]
+    else:
+        profile = await storage.api.read_private_profile(self_id, target_id)
+        if profile:
+            background = "[当前私聊对象的画像，仅供背景，不是当前发言]\n"
+            background += profile[: min(1000, max_chars // 4)]
+    history = format_history(
         rows,
         self_id=self_id,
-        max_chars=max_chars,
+        max_chars=max_chars - len(background),
         batch_message_ids=batch_message_ids,
         include_group_addressing=message_type == "group",
     )
+    if background:
+        history.insert(
+            0,
+            {"role": "user", "content": background},
+        )
+    return history
 
 
 def _group_addressing(segments: list[dict], quoted: dict | None, self_id: str) -> str:
@@ -112,7 +129,7 @@ def format_history(
     batch_message_ids: Collection[int] = (),
     include_group_addressing: bool = False,
 ) -> list[ChatCompletionMessageParam]:
-    # 保留最近内容，限制模型输入体积；完整原文仍然保留在数据库。
+    # 保留最近内容，限制模型输入体积；群聊旧原文可能已被记忆整理清理。
     history: list[ChatCompletionMessageParam] = []
     by_id = {
         row["message_id"]: row for row in rows if row.get("message_id") is not None

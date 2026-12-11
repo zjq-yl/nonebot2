@@ -47,7 +47,11 @@ with (
     queries = importlib.import_module("_message_subject.mysql.queries")
 package("_memory_subject", ROOT / "ai_agent")
 storage = types.SimpleNamespace(
-    api=types.SimpleNamespace(get_recent_messages=AsyncMock())
+    api=types.SimpleNamespace(
+        get_recent_messages=AsyncMock(),
+        read_group_summary=AsyncMock(return_value=""),
+        read_private_profile=AsyncMock(return_value=""),
+    )
 )
 with patch("nonebot.require", return_value=storage):
     memory = importlib.import_module("_memory_subject.memory.history")
@@ -319,6 +323,19 @@ class MessageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             storage.api.get_recent_messages.call_args.kwargs["target_id"], "111"
         )
+
+    async def test_group_history_reads_summary_after_raw_messages_are_cleared(self):
+        storage.api.get_recent_messages.return_value = []
+        with patch.object(
+            storage.api,
+            "read_group_summary",
+            AsyncMock(return_value="之前约定下周开会"),
+        ):
+            history = await memory.load_history(event("group"), 30, 12000)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["role"], "user")
+        self.assertIn("不是当前发言", history[0]["content"])
+        self.assertIn("之前约定下周开会", history[0]["content"])
 
     async def test_context_budget_does_not_modify_saved_content(self):
         row = dict(

@@ -36,7 +36,21 @@ __all__ = [
     "index_memory",
     "search_chat_messages",
     "search_memories",
+    "read_group_summary",
+    "read_private_profile",
 ]
+
+
+async def read_group_summary(self_id: str, group_id: str) -> str:
+    from .mysql.memory_review import read_group_summary as read
+
+    return await read(self_id, group_id)
+
+
+async def read_private_profile(self_id: str, user_id: str) -> str:
+    from .mysql.memory_review import profile
+
+    return await profile(self_id, user_id)
 
 
 async def _read_memory(scope: ConversationScope, memory_id: int):

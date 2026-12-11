@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -36,6 +37,29 @@ async def recall_chat(
 ) -> str:
     """Keep existing database scope and profile ownership intact."""
     return await search(query, event)
+
+
+async def persist_group_aliases(
+    self_id: int, group_id: int, facts: Sequence[object]
+) -> None:
+    """Keep group-derived nickname writes behind the memory specialist."""
+    from awesome_bot.plugins.db_storage.mysql.group_profiles import (
+        GroupAliasEvidence,
+        save_group_aliases,
+    )
+
+    await save_group_aliases(
+        self_id,
+        group_id,
+        [
+            GroupAliasEvidence(
+                int(getattr(fact, "user_id")),
+                str(getattr(fact, "alias")),
+                tuple(getattr(fact, "message_ids")),
+            )
+            for fact in facts
+        ],
+    )
 
 
 async def recall_life_events(

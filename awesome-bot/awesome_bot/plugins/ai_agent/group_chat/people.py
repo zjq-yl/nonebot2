@@ -376,19 +376,10 @@ class GroupPeople:
         directory: _GroupDirectory,
         facts: list[AliasEvidence],
     ) -> None:
-        from awesome_bot.plugins.db_storage.mysql.group_profiles import (
-            GroupAliasEvidence,
-            save_group_aliases,
-        )
+        from awesome_bot.plugins.ai_agent.memory.agent import persist_group_aliases
 
         if facts:
-            await save_group_aliases(
-                *key,
-                [
-                    GroupAliasEvidence(fact.user_id, fact.alias, fact.message_ids)
-                    for fact in dict.fromkeys(facts)
-                ],
-            )
+            await persist_group_aliases(*key, list(dict.fromkeys(facts)))
             await self._reload_aliases(key, directory)
 
     async def _learn(

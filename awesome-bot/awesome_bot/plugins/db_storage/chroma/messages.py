@@ -2,7 +2,7 @@
 
 import hashlib
 
-from ..schemas import ConversationScope
+from ..schemas import ConversationScope  # noqa: TID252 - dynamic test package
 from .connection import run
 from .embeddings import encode, split_text
 
@@ -68,6 +68,41 @@ async def upsert_message(
 
     await run(write)
     return True
+
+
+async def delete_orphaned_group_messages(
+    scope: ConversationScope, valid_record_ids: set[int]
+) -> int:
+    """Remove group vectors whose MySQL source was summarized and deleted."""
+    if scope.message_type != "group":
+        raise ValueError("只能清理群聊原文索引")
+
+    def delete(collection) -> int:  # noqa: ANN001 - Chroma run callback
+        result = collection.get(
+            where={
+                "$and": [
+                    {"record_type": "message"},
+                    {"self_id": scope.self_id},
+                    {"message_type": "group"},
+                    {"conversation_id": str(scope.conversation_id)},
+                ]
+            },
+            include=["metadatas"],
+        )
+        stale = []
+        for identifier, metadata in zip(result["ids"], result["metadatas"]):
+            source = metadata.get("message_record_id") if metadata else None
+            if (
+                source is not None
+                and str(source).isdecimal()
+                and int(source) not in valid_record_ids
+            ):
+                stale.append(identifier)
+        for start in range(0, len(stale), 1000):
+            collection.delete(ids=stale[start : start + 1000])
+        return len(stale)
+
+    return await run(delete)
 
 
 async def search_messages(

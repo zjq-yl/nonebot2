@@ -31,6 +31,8 @@ class Config(MiniMaxConfig):
     poke_busy_window_seconds: float = Field(default=30.0, ge=0, le=300)
     poke_busy_incoming_messages: int = Field(default=4, ge=1, le=100)
     memory_auto_enabled: bool = True
+    # 记忆智能体检查新聊天记录的间隔；默认每两小时。
+    memory_review_interval_seconds: int = Field(default=7200, ge=60, le=86400)
     memory_structured_output: bool = False
     minimax_web_search_enabled: bool = True
     minimax_web_search_api_key: SecretStr = SecretStr("")
