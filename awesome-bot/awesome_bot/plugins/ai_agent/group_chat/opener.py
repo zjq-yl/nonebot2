@@ -23,7 +23,6 @@ from ..prompts import build_system_prompt  # noqa: TID252
 from ..qq_transport import strip_reply_metadata  # noqa: TID252
 from .reply import group_message_audience, group_message_text
 
-_OPENING_COOLDOWN_SECONDS = 30 * 60
 _OPENING_TIMEOUT_SECONDS = 8
 _OPENING_MAX_CHARACTERS = 80
 _OPENING_PREFIX = "<OPEN> "
@@ -120,7 +119,7 @@ class GroupOpener:
                     )
                     self._cooling_down.add(key)
                     loop.call_later(
-                        _OPENING_COOLDOWN_SECONDS,
+                        self.settings.group_idle_open_cooldown_seconds,
                         self._cooling_down.discard,
                         key,
                     )

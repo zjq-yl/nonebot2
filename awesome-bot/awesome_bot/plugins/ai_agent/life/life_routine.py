@@ -14,8 +14,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .work_schedule import personal_project_time
 
-_FOCUS_DURATION = timedelta(hours=2)
-_FOCUS_DAYS_PER_WEEK = 3
 _DAYS_PER_WEEK = 7
 _FOCUS_STARTS = range(9 * 60, 19 * 60 + 1)
 _MENUS = ("番茄牛腩饭", "鸡丝凉面", "菌菇鸡肉饭", "馄饨", "青菜鸡蛋面", "照烧鸡腿饭")
@@ -34,6 +32,8 @@ class LifeScheduleConfig(BaseModel):
     life_sleep_time: time = time(0)
     life_wake_time: time = time(7)
     life_sleep_window_minutes: int = Field(default=25, ge=0, le=90)
+    life_focus_days_per_week: int = Field(default=3, ge=0, le=7)
+    life_focus_duration_minutes: int = Field(default=120, ge=0, le=240)
 
 
 try:
@@ -266,7 +266,7 @@ def sleeping_until(persona_id: str, now: datetime) -> datetime | None:
 @lru_cache(maxsize=128)
 def _weekly_focus_starts(persona_id: str, monday: date) -> dict[int, timedelta]:
     rng = Random(f"{persona_id}:{monday.isoformat()}")
-    days = rng.sample(range(_DAYS_PER_WEEK), _FOCUS_DAYS_PER_WEEK)
+    days = rng.sample(range(_DAYS_PER_WEEK), schedule_config.life_focus_days_per_week)
     return {day: timedelta(minutes=rng.choice(_FOCUS_STARTS)) for day in days}
 
 
@@ -284,7 +284,11 @@ def focus_window(persona_id: str, now: datetime) -> Activity | None:
     if offset is None:
         return None
     start = datetime.combine(now.date(), time.min, tzinfo=now.tzinfo) + offset
-    return Activity("忙手头的事", start, start + _FOCUS_DURATION)
+    return Activity(
+        "忙手头的事",
+        start,
+        start + timedelta(minutes=schedule_config.life_focus_duration_minutes),
+    )
 
 
 def busy_reason(

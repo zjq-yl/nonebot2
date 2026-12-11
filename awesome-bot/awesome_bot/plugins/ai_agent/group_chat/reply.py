@@ -15,8 +15,6 @@ from nonebot.typing import T_State
 from openai.types.chat import ChatCompletionToolUnionParam
 
 _GROUP_ACTIVITY_STATE_KEY = "ai_agent.group_activity"
-_TOPIC_QUIET_SECONDS = 1.5
-_TOPIC_MAX_WAIT_SECONDS = 3.0
 _TOPIC_MAX_MESSAGES = 8
 _MAX_OPTIONAL_REPLY_CHARACTERS = 64
 _ADDRESSEE_WINDOW_SECONDS = 30
@@ -120,6 +118,8 @@ class GroupTopic:
     )
     opened_at: float = field(default_factory=lambda: asyncio.get_running_loop().time())
     last_arrival: float = 0.0
+    quiet_seconds: float = 1.5
+    max_wait_seconds: float = 3.0
     task: asyncio.Task[None] | None = None
     collecting: bool = True
     sending: bool = False
@@ -138,9 +138,9 @@ class GroupTopic:
     async def collect(self) -> list[GroupMessageEvent]:
         loop = asyncio.get_running_loop()
         # 连续刷屏时按首条消息设置上限，避免静默窗口被无限延后。
-        cutoff = self.opened_at + _TOPIC_MAX_WAIT_SECONDS
+        cutoff = self.opened_at + self.max_wait_seconds
         while True:
-            delay = min(cutoff, self.last_arrival + _TOPIC_QUIET_SECONDS) - loop.time()
+            delay = min(cutoff, self.last_arrival + self.quiet_seconds) - loop.time()
             if delay <= 0:
                 self.collecting = False
                 batch = self.recent_messages()

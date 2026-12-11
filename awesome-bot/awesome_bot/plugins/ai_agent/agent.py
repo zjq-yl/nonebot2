@@ -161,7 +161,6 @@ install_chat_deletion(_conversation_locks)
 _group_requests: dict[str, int] = {}
 _group_topics: dict[str, GroupTopic] = {}
 _recent_group_replies: dict[tuple[int, int, int], _RecentGroupReply] = {}
-_QUIET_WINDOW = 0.8
 _NO_REPLY = "<NO_REPLY>"
 _CONTINUE_GROUP_TURN = "<CONTINUE>"
 _GROUP_CALL_PREFIX = "<GROUP_CALL>"
@@ -186,8 +185,6 @@ _REVIEW_REQUEST = re.compile(
 _MAX_SHORT_REPLY_CHARACTERS = 180
 _MIN_COMMA_PART_LENGTH = 4
 _COMMA_MERGE_PARTS = 2
-_SINGLE_MESSAGE_CHANCE = 0.5
-_TYPING_CHARACTERS_PER_SECOND = 7.5
 _GROUP_SEND_RESERVE_SECONDS = 1.0
 _GROUP_FOLLOWUP_SEND_TIMEOUT = 2.0
 _FORMATTED_REPLY = re.compile(
@@ -205,7 +202,6 @@ _SENTENCE_BREAK = re.compile(
 )
 _GROUP_TOPIC_VISION_SECONDS = 2.0
 _GROUP_TOPIC_REVIEW_TOKENS = 16
-_GROUP_FOLLOWUP_SECONDS = 45.0
 _GROUP_TURN_CHARACTERS = 240
 _ADMIN_REPLY_TIMEOUT = 8.0
 _ACK_REPLY_TIMEOUT = 4.0
@@ -251,7 +247,7 @@ def _remember_group_recipient(event: GroupMessageEvent, reply: str) -> None:
         return
     key = (event.self_id, event.group_id, event.user_id)
     previous = _RecentGroupReply(
-        expires=monotonic() + _GROUP_FOLLOWUP_SECONDS,
+        expires=monotonic() + config.group_followup_seconds,
         incoming=event.get_plaintext()[:_GROUP_TURN_CHARACTERS],
         reply=reply[:_GROUP_TURN_CHARACTERS],
     )
@@ -262,7 +258,7 @@ def _remember_group_recipient(event: GroupMessageEvent, reply: str) -> None:
         if _recent_group_replies.get(key) is previous:
             _recent_group_replies.pop(key, None)
 
-    asyncio.get_running_loop().call_later(_GROUP_FOLLOWUP_SECONDS, expire)
+    asyncio.get_running_loop().call_later(config.group_followup_seconds, expire)
 
 
 def _track_group_reply(event: GroupMessageEvent, text: str) -> None:
@@ -387,7 +383,7 @@ async def _collect_messages(
     _pending_messages[key] = pending
     try:
         while True:
-            deadline = pending.last_message_at + _QUIET_WINDOW
+            deadline = pending.last_message_at + config.private_batch_quiet_seconds
             delay = deadline - loop.time()
             if delay <= 0:
                 return pending.events
@@ -1108,7 +1104,7 @@ async def _reply_messages(
             if deadline is not None:
                 return [reply_segments(speech, mentions)]
             messages.append(reply_segments(speech, mentions))
-    if may_merge and random() < _SINGLE_MESSAGE_CHANCE:
+    if may_merge and random() < config.single_message_chance:
         parts = [text]
     if sticker is not None and not parts[0]:
         return [reply_segments(sticker, mentions)]
@@ -1122,7 +1118,7 @@ async def _reply_messages(
 
 
 def _followup_delay(message: Message, deadline: float | None, pending: int) -> float:
-    pause = len(message.extract_plain_text()) / _TYPING_CHARACTERS_PER_SECOND
+    pause = len(message.extract_plain_text()) / config.chat_typing_characters_per_second
     if deadline is None:
         return pause
     reserve = pending * _GROUP_SEND_RESERVE_SECONDS
@@ -1439,7 +1435,10 @@ async def _handle_group_topic(
         return
     if _group_audience(event) not in {"open", "mixed", "ambiguous"}:
         return
-    topic = GroupTopic()
+    topic = GroupTopic(
+        quiet_seconds=config.group_topic_quiet_seconds,
+        max_wait_seconds=config.group_topic_max_wait_seconds,
+    )
     topic.add(event)
     _group_topics[key] = topic
     topic.task = asyncio.create_task(_run_group_topic(bot, state, key, topic, budget))

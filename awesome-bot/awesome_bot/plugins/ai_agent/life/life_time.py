@@ -196,7 +196,12 @@ def _current_activity(
                 plan.name if trusted else "手头有事", plan.start, plan.end, now
             )
     if focus_end := busy_focus_end(persona_id, now):
-        return interval("忙手头的事", focus_end - timedelta(hours=2), focus_end, now)
+        return interval(
+            "忙手头的事",
+            focus_end - timedelta(minutes=schedule_config.life_focus_duration_minutes),
+            focus_end,
+            now,
+        )
     if personal_project_time(now):
         starts = {2: 20, 5: 15}
         start = now.replace(

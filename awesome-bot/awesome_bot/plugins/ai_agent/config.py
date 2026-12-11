@@ -13,12 +13,23 @@ class Config(MiniMaxConfig):
     chat_history_limit: int = Field(default=30, ge=1, le=100)
     chat_history_max_chars: int = Field(default=12000, ge=1000, le=100000)
     chat_sticker_chance: float = Field(default=0.10, ge=0, le=1)
+    single_message_chance: float = Field(default=0.50, ge=0, le=1)
+    chat_typing_characters_per_second: float = Field(default=7.5, gt=0, le=100)
+    private_batch_quiet_seconds: float = Field(default=0.8, ge=0, le=10)
     group_reply_timeout_seconds: float = Field(default=12.0, ge=1, le=120)
     group_optional_reply_timeout_seconds: float = Field(default=18.0, ge=1, le=120)
     group_proactive_reply_enabled: bool = False
     group_public_topic_reply_chance: float = Field(default=0.70, ge=0, le=1)
     group_call_reply_chance: float = Field(default=0.30, ge=0, le=1)
+    group_topic_quiet_seconds: float = Field(default=1.5, ge=0, le=10)
+    group_topic_max_wait_seconds: float = Field(default=3.0, ge=0, le=20)
+    group_followup_seconds: float = Field(default=45.0, ge=0, le=300)
     group_idle_chat_seconds: float = Field(default=0.0, ge=0, le=86400)
+    group_idle_open_cooldown_seconds: float = Field(default=1800.0, ge=0, le=86400)
+    poke_reply_chance: float = Field(default=0.70, ge=0, le=1)
+    poke_send_cooldown_seconds: float = Field(default=10.0, ge=0, le=300)
+    poke_busy_window_seconds: float = Field(default=30.0, ge=0, le=300)
+    poke_busy_incoming_messages: int = Field(default=4, ge=1, le=100)
     memory_auto_enabled: bool = True
     memory_structured_output: bool = False
     minimax_web_search_enabled: bool = True

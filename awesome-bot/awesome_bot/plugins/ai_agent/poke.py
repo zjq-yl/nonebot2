@@ -29,12 +29,8 @@ if TYPE_CHECKING:
     from .config import Config
 
 storage = require("db_storage")
-_COOLDOWN_SECONDS = 10
 _API_TIMEOUT_SECONDS = 5
-_REPLY_CHANCE = 0.7
 _REPLY_TIMEOUT_SECONDS = 6
-_BUSY_WINDOW_SECONDS = 30
-_BUSY_INCOMING_MESSAGES = 4
 _recent_pokes: set[tuple[int, int | None, int]] = set()
 
 
@@ -51,10 +47,17 @@ def _private_poke_message(event: PrivateMessageEvent) -> bool:
     )
 
 
-def _has_active_group_chat(rows: list[dict], self_id: str, now: float) -> bool:
-    recent = [row for row in rows if now - _BUSY_WINDOW_SECONDS <= row["time"] <= now]
+def _has_active_group_chat(
+    rows: list[dict],
+    self_id: str,
+    now: float,
+    *,
+    window_seconds: float,
+    incoming_messages: int,
+) -> bool:
+    recent = [row for row in rows if now - window_seconds <= row["time"] <= now]
     incoming = sum(row["direction"] == "incoming" for row in recent)
-    return incoming >= _BUSY_INCOMING_MESSAGES and any(
+    return incoming >= incoming_messages and any(
         row["direction"] == "outgoing" and str(row["user_id"]) == self_id
         for row in recent
     )
@@ -82,7 +85,13 @@ class PokeChat:
             limit=12,
         )
         now = time()
-        if group_id is not None and _has_active_group_chat(rows, self_id, now):
+        if group_id is not None and _has_active_group_chat(
+            rows,
+            self_id,
+            now,
+            window_seconds=self.settings.poke_busy_window_seconds,
+            incoming_messages=self.settings.poke_busy_incoming_messages,
+        ):
             return None
         if self.client is None:
             return None
@@ -127,7 +136,7 @@ class PokeChat:
         group_id = getattr(event, "group_id", None) or None
         if group_id is not None and self.group_busy(event.self_id, group_id):
             return
-        if random() >= _REPLY_CHANCE:
+        if random() >= self.settings.poke_reply_chance:
             return
 
         try:
@@ -142,6 +151,8 @@ class PokeChat:
 async def _poke_sender(
     bot: Bot,
     event: PokeNotifyEvent | GroupMessageEvent | PrivateMessageEvent,
+    *,
+    cooldown_seconds: float = 10.0,
 ) -> bool | None:
     if sleeping_for(event):
         return None
@@ -154,7 +165,7 @@ async def _poke_sender(
         return None
 
     _recent_pokes.add(key)
-    asyncio.get_running_loop().call_later(_COOLDOWN_SECONDS, _recent_pokes.discard, key)
+    asyncio.get_running_loop().call_later(cooldown_seconds, _recent_pokes.discard, key)
     params = {"user_id": user_id}
     if group_id is not None:
         params["group_id"] = group_id
@@ -171,12 +182,13 @@ async def handle_poke_command(
     event: GroupMessageEvent | PrivateMessageEvent,
     client: "AsyncOpenAI | None" = None,
     model: str = "",
+    cooldown_seconds: float = 10.0,
 ) -> None:
     if isinstance(event, GroupMessageEvent) and event.anonymous is not None:
         return
     if isinstance(event, PrivateMessageEvent) and event.sub_type != "friend":
         return
-    if await _poke_sender(bot, event) is False:
+    if await _poke_sender(bot, event, cooldown_seconds=cooldown_seconds) is False:
         text = await draft_short_reply(
             client,
             model,
@@ -199,7 +211,13 @@ def install_poke_handlers(
         bot: Bot,
         event: GroupMessageEvent | PrivateMessageEvent,
     ) -> None:
-        await handle_poke_command(bot, event, client, settings.chat_model)
+        await handle_poke_command(
+            bot,
+            event,
+            client,
+            settings.chat_model,
+            settings.poke_send_cooldown_seconds,
+        )
 
     # 状态插件在优先级 10 接收这两种事件，命中后即使沉默也拦截该插件。
     on_notice(rule=_poke_notice_to_me, priority=6, block=True, handlers=[chat.respond])
