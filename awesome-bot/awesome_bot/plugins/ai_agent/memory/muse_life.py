@@ -42,13 +42,13 @@ class LifeEvent(BaseModel):
         if (
             self.planned_start
             and self.planned_end
-            and self.planned_end <= self.planned_start
+            and self.planned_end < self.planned_start
         ):
             raise ValueError("计划结束时间必须晚于开始时间")
         if (
             self.actual_start
             and self.actual_end
-            and self.actual_end <= self.actual_start
+            and self.actual_end < self.actual_start
         ):
             raise ValueError("实际结束时间必须晚于开始时间")
         if self.state == "planned" and not (self.planned_start and self.planned_end):

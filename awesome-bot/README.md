@@ -168,7 +168,7 @@ NoneBot 使用已有的 `MUSE_API_URL` 和 `MUSE_API_TOKEN`。重启 NoneBot 后
 
 旧经历从 Skill 的参考资料中读取。新增经历保存在 Muse 的 `data/api/persona-memory.sqlite3`，按机器人账号保存。名单内的好友私聊可以查询生活记忆。通过聊天追加生活经历需要同时是管理员，并在名单内以好友私聊发消息。实际 QQ 聊天历史和对方提过的事继续按原会话查询。
 
-Muse 完成人物事件 v1 接口与旧经历迁移后，可同时设置 `MUSE_AUTO_LIFE_ENABLED=true`、`MUSE_LIFE_EVENTS_ENABLED=true`。Bot 会通过 `/v1/personas/xiaoli/{persona_id}/events` 按稳定事件 ID 推进用餐、睡眠和个人安排的 `planned`、`ongoing`、`done` 状态；Muse 负责将进程写入人物 Skill，并立即提供最新版本。新接口未就绪时保持 `MUSE_LIFE_EVENTS_ENABLED=false`，现有生活记忆流程照常使用。聊天事实和其他人的画像仍保存在 Bot 数据库。复杂的好友私聊可按需调用规划智能体；规划结果不会自动执行外部操作。
+Muse 人物事件 v1 接口是默认生活记忆接口。设置 `MUSE_AUTO_LIFE_ENABLED=true` 后，Bot 按稳定事件 ID 推进用餐、睡眠和个人安排的 `planned`、`ongoing`、`done` 状态；Muse 将事件写入人物 Skill 并提供最新版本。可信管理员好友私聊中的 `remember_life` 也写入新版事件，需有依据的起止时间；没有可靠时间时不编造经历。`MUSE_LIFE_EVENTS_ENABLED=false` 可暂停 Skill 注入和例行事件同步。聊天事实和其他人的画像仍保存在 Bot 数据库。复杂的好友私聊可按需调用规划智能体；规划结果不会自动执行外部操作。
 
 启用新版人物事件后，群里明确问到小黎可公开的生活经历时，Bot 可以查询 `visibility=public` 的事件；私人安排和他人画像仍不进入群聊回复。
 
@@ -197,6 +197,8 @@ Muse 完成人物事件 v1 接口与旧经历迁移后，可同时设置 `MUSE_A
 - `/忘记 编号` 停用提炼后的记忆，原始聊天记录仍按原有规则保存。
 
 同一个私聊累计 30 条候选消息，或最后一条普通私聊消息后连续 10 分钟没有新消息，就结束该批并在后台尝试提炼一次。下一段聊天重新累计。重启会保留已经写入 MySQL 的记忆，尚未执行的内存批次会取消。设 `MEMORY_AUTO_ENABLED=false` 可关闭自动提炼。历史回忆走当前会话的记忆查询，必要时查询原始消息。OneBot 好友撤回通知会停用引用该消息的记忆。
+
+管理员且在可信好友名单内的私聊提炼批次，也会查看小黎在该段对话里实际发出的消息。能与程序的日期和用餐日程核对的用餐记录写入 Muse 人物事件；其他值得回想的自身说法只存为“当时说过、尚未核验”的私有发言记录，不当作已发生的经历。写入后可从人物 Skill 的新版本检索；普通群聊和其他人的私聊内容不会汇入这份跨会话人物记录。
 
 ## Documentation
 

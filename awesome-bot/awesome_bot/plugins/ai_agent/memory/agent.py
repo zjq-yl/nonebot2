@@ -82,9 +82,12 @@ async def persist_life_event(
             (item for item in existing.events if item.event_id == event_id), None
         )
         if previous is not None:
-            if previous.state == event.state:
+            current = previous.model_dump(exclude={"event_id", "revision"})
+            if current == event.model_dump():
                 return previous
-            if _ORDER[previous.state] >= _ORDER[event.state]:
+            if previous.state in {"done", "cancelled"} or (
+                _ORDER[previous.state] > _ORDER[event.state]
+            ):
                 return previous
         try:
             result = await muse.put_event(

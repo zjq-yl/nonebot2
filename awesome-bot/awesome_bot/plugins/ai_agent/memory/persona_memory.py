@@ -12,6 +12,9 @@ from nonebot import get_driver, get_plugin_config, logger
 from nonebot.adapters.onebot.v11 import MessageEvent, PrivateMessageEvent
 from pydantic import BaseModel, Field
 
+from .agent import persist_life_event
+from .muse_life import LifeEvent
+
 if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionFunctionToolParam
 
@@ -22,7 +25,7 @@ class MuseConfig(BaseModel):
     muse_api_url: str = "http://127.0.0.1:8000"
     muse_api_token: str = ""
     muse_auto_life_enabled: bool = False
-    muse_life_events_enabled: bool = False
+    muse_life_events_enabled: bool = True
     xiaoli_trusted_qq_users: set[str] = Field(default_factory=set)
 
 
@@ -39,7 +42,15 @@ def life_client() -> MuseLifeClient:
 
 
 def life_events_enabled() -> bool:
-    return bool(getattr(config, "muse_life_events_enabled", False))
+    return bool(getattr(config, "muse_life_events_enabled", True))
+
+
+def _event_start(arguments: dict[str, Any]) -> datetime:
+    key = "planned_start" if arguments.get("state") == "planned" else "actual_start"
+    start = datetime.fromisoformat(str(arguments[key]))
+    if start.utcoffset() is None:
+        raise ValueError("事件开始时间缺少时区")
+    return start
 
 
 PUBLIC_LIFE_TOOL: ChatCompletionFunctionToolParam = {
@@ -98,6 +109,22 @@ PERSONA_TOOLS: list[ChatCompletionFunctionToolParam] = [
                         "maxItems": 3,
                     },
                     "state": {"type": "string", "enum": ["planned", "done"]},
+                    "planned_start": {
+                        "type": "string",
+                        "description": "计划开始的北京时间，含 +08:00；planned 必填",
+                    },
+                    "planned_end": {
+                        "type": "string",
+                        "description": "计划结束的北京时间，含 +08:00；planned 必填",
+                    },
+                    "actual_start": {
+                        "type": "string",
+                        "description": "实际开始的北京时间，含 +08:00；done 必填",
+                    },
+                    "actual_end": {
+                        "type": "string",
+                        "description": "实际结束的北京时间，含 +08:00；done 必填",
+                    },
                 },
                 "required": ["title", "content", "topics", "state"],
                 "additionalProperties": False,
@@ -185,29 +212,45 @@ async def use_persona_memory(
         if public_allowed:
             result = await _query_new_events(arguments, event, trusted=False)
         elif name == "recall_life":
-            result = (
-                await _query_new_events(arguments, event, trusted=True)
-                if life_events_enabled()
-                else await request_life(str(event.self_id), "/search", arguments)
-            )
+            result = await _query_new_events(arguments, event, trusted=True)
         else:
             source = (
                 f"{event.message_type}:{event.user_id}:{event.time}:{event.message_id}"
             )
-            event_day = datetime.fromtimestamp(event.time, BEIJING_TIME).date()
-            payload = {
-                **arguments,
-                "on_date": event_day.isoformat(),
-                # 同一条消息中的同一次写入沿用请求 ID，便于 Muse 对重试去重。
-                "request_id": hashlib.sha256(
-                    f"{source}:{operation}".encode()
-                ).hexdigest(),
+            request_id = hashlib.sha256(f"{source}:{operation}".encode()).hexdigest()
+            start = _event_start(arguments)
+            event_data = LifeEvent.model_validate(
+                {
+                    **{
+                        key: arguments[key]
+                        for key in (
+                            "title", "content", "state", "planned_start",
+                            "planned_end", "actual_start", "actual_end",
+                        )
+                        if key in arguments
+                    },
+                    "kind": "other",
+                    "on_date": start.astimezone(BEIJING_TIME).date(),
+                    "source": "tool",
+                    "visibility": "trusted",
+                }
+            )
+            persona_id = str(event.self_id)
+            client = life_client()
+            event_id = "legacy-" + hashlib.sha256(request_id.encode()).hexdigest()[:24]
+            saved = await persist_life_event(client, persona_id, event_id, event_data)
+            skill = await client.skill(persona_id)
+            result = {
+                "event": saved.model_dump(mode="json"),
+                "skill_version": skill.version,
             }
-            result = await request_life(str(event.self_id), "", payload)
         return json.dumps(result, ensure_ascii=False)
-    except (httpx.HTTPError, ValueError) as error:
+    except (httpx.HTTPError, ValueError, KeyError) as error:
         logger.warning("小黎生活记忆调用失败 {} {}", name, type(error).__name__)
-        return '{"error":"生活记忆暂时不可用，本次操作未确认。"}'
+        return json.dumps(
+            {"error": "生活事件未保存；需要有依据的起止时间及有效字段，或稍后重试。"},
+            ensure_ascii=False,
+        )
 
 
 async def request_life(
@@ -215,12 +258,54 @@ async def request_life(
     suffix: str,
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    async with httpx.AsyncClient(
-        base_url=config.muse_api_url.rstrip("/"),
-        headers={"Authorization": f"Bearer {config.muse_api_token}"},
-        timeout=3,
-    ) as http:
-        endpoint = f"/v1/personas/xiaoli/{persona_id}/memories{suffix}"
-        response = await http.post(endpoint, json=payload)
-        response.raise_for_status()
-        return response.json()
+    """Adapt scheduled-life records to Muse events without using legacy URLs."""
+    client = life_client()
+    if suffix == "/search":
+        request_id = payload.get("request_id")
+        on_date = payload.get("on_date")
+        result = await client.search_events(
+            persona_id,
+            on_date=date.fromisoformat(on_date) if on_date else None,
+            event_id=str(request_id) if request_id else None,
+            limit=20,
+        )
+        if request_id and not result.events:
+            legacy_id = "legacy-" + hashlib.sha256(
+                str(request_id).encode()
+            ).hexdigest()[:24]
+            result = await client.search_events(
+                persona_id, event_id=legacy_id, limit=1
+            )
+        return {
+            "memories": [item.model_dump(mode="json") for item in result.events],
+            "skill_version": result.skill_version,
+        }
+    if suffix:
+        raise ValueError("未知人物事件操作")
+    request_id = str(payload["request_id"])
+    start_key = "planned_start" if payload["state"] == "planned" else "recorded_at"
+    start = datetime.fromisoformat(str(payload[start_key]))
+    if start.utcoffset() is None:
+        raise ValueError("事件时间缺少时区")
+    data = {
+        "title": payload["title"],
+        "content": payload["content"],
+        "kind": "plan" if payload["state"] == "planned" else "note",
+        "state": payload["state"],
+        "on_date": start.astimezone(BEIJING_TIME).date(),
+        "source": "autonomous",
+        "visibility": "trusted",
+    }
+    if payload["state"] == "planned":
+        data.update(
+            planned_start=payload["planned_start"],
+            planned_end=payload["planned_end"],
+        )
+    else:
+        # A note records this instant without inventing the activity's duration.
+        data.update(actual_start=start, actual_end=start)
+    event = LifeEvent.model_validate(data)
+    event_id = "legacy-" + hashlib.sha256(request_id.encode()).hexdigest()[:24]
+    saved = await persist_life_event(client, persona_id, event_id, event)
+    skill = await client.skill(persona_id)
+    return {"memory": saved.model_dump(mode="json"), "skill_version": skill.version}

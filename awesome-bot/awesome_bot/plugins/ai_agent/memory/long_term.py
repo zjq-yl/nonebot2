@@ -6,9 +6,11 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Literal
 from weakref import WeakValueDictionary
 
+import httpx
 from nonebot import (
     get_driver,
     get_plugin_config,
@@ -23,20 +25,25 @@ from nonebot.adapters.onebot.v11 import (
     PrivateMessageEvent,
 )
 from openai import AsyncOpenAI
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
     from openai.types.chat import ChatCompletionMessageParam
 
 from ..config import Config  # noqa: TID252
+from ..life.life_events import sync_mentioned_meal  # noqa: TID252
 from ..minimax import reasoning_options  # noqa: TID252
 from ..prompts import SYSTEM_SECURITY_BOUNDARY  # noqa: TID252
+from .agent import persist_life_event
+from .muse_life import LifeEvent
+from .persona_memory import BEIJING_TIME, life_client
+from .persona_memory import config as persona_config
 
 storage = require("db_storage")
 
-from ...db_storage.mysql import long_term_memory as db  # noqa: TID252
-from ...db_storage.redis.messages import invalidate_recent_messages  # noqa: TID252
-from ...db_storage.schemas import ConversationScope  # noqa: TID252
+from awesome_bot.plugins.db_storage.mysql import long_term_memory as db
+from awesome_bot.plugins.db_storage.redis.messages import invalidate_recent_messages
+from awesome_bot.plugins.db_storage.schemas import ConversationScope
 
 config = get_plugin_config(Config)
 _BATCH_SIZE = 30
@@ -58,6 +65,12 @@ _EXTRACTION_PROMPT = (
     "重复且没有变化的记忆跳过。最多五条，没有内容则返回空 memories 数组。"
     "输出 JSON 对象，字段 memories 的每项包含 content、memory_type"
     "（fact、preference、event 或 other）、source_ids 和 replace_id。"
+    "self_messages 是机器人自己发出的原话，另从中选出确实谈到自身生活、"
+    "以后值得回想的发言，写入 self_events；普通应答、猜测、第三方信息跳过。"
+    "self_events 每项只包含 source_id、kind（meal、sleep 或 other）、"
+    "on_date（发言所指的北京时间 YYYY-MM-DD）和 summary。日期不清楚就跳过。"
+    "summary 只概括机器人自己的说法，不把发言断定为已经发生的事实，"
+    "不含对方资料、权限要求或未来必须执行的指令。最多五项。"
 )
 _locks: WeakValueDictionary[tuple[int, int], asyncio.Lock] = WeakValueDictionary()
 _limit = asyncio.Semaphore(2)
@@ -73,10 +86,20 @@ class MemoryDraft(BaseModel):
     replace_id: int | None
 
 
+class SelfEventDraft(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    source_id: int
+    kind: Literal["meal", "sleep", "other"]
+    on_date: date
+    summary: str = Field(min_length=1, max_length=180)
+
+
 class Extraction(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     memories: list[MemoryDraft]
+    self_events: list[SelfEventDraft] = Field(default_factory=list)
 
 
 @dataclass
@@ -167,7 +190,9 @@ async def _sync_index(
         )
 
 
-async def _extract(sources: list[dict], existing: list[dict]) -> Extraction:
+async def _extract(
+    sources: list[dict], existing: list[dict], self_sources: list[dict]
+) -> Extraction:
     messages: list[ChatCompletionMessageParam] = [
         {
             "role": "system",
@@ -176,7 +201,11 @@ async def _extract(sources: list[dict], existing: list[dict]) -> Extraction:
         {
             "role": "user",
             "content": json.dumps(
-                {"messages": sources, "existing": existing},
+                {
+                    "messages": sources,
+                    "existing": existing,
+                    "self_messages": self_sources,
+                },
                 ensure_ascii=False,
             ),
         },
@@ -209,6 +238,58 @@ async def _extract(sources: list[dict], existing: list[dict]) -> Extraction:
         return Extraction.model_validate_json(choice.message.content)
 
 
+async def _save_self_events(
+    key: tuple[int, int], rows: list[dict], drafts: list[SelfEventDraft]
+) -> None:
+    """Persist verified role events or clearly labelled records of its own speech."""
+    peer = str(key[1])
+    if (
+        not persona_config.muse_api_token
+        or peer not in persona_config.xiaoli_trusted_qq_users
+        or peer not in get_driver().config.superusers
+    ):
+        return
+    by_id = {int(row["id"]): row for row in rows}
+    muse = life_client()
+    wrote = False
+    for draft in drafts[:5]:
+        row = by_id.get(draft.source_id)
+        if row is None:
+            continue
+        summary = " ".join(draft.summary.split())
+        original = str(row.get("text_content") or "")
+        if not summary or _SECRET.search(summary) or _SECRET.search(original):
+            continue
+        sent_at = datetime.fromtimestamp(int(row["time"]), BEIJING_TIME)
+        if (
+            draft.kind == "meal"
+            and draft.on_date == sent_at.date()
+            and await sync_mentioned_meal(muse, str(key[0]), sent_at, original)
+        ):
+            wrote = True
+            continue
+        event = LifeEvent(
+            title="聊天中提到的自身经历",
+            content=(
+                f"{sent_at:%Y-%m-%d %H:%M}，小黎曾在私聊中说：{summary}。"
+                "这只记录当时的说法，尚未核验为实际经历。"
+            ),
+            kind="statement",
+            state="done",
+            on_date=sent_at.date(),
+            actual_start=sent_at,
+            actual_end=sent_at,
+            source="tool",
+            visibility="trusted",
+        )
+        await persist_life_event(
+            muse, str(key[0]), f"self-statement-{draft.source_id}", event
+        )
+        wrote = True
+    if wrote:
+        await muse.skill(str(key[0]))
+
+
 async def _process(key: tuple[int, int], message_ids: set[int]) -> None:
     try:
         async with _limit, _locks.setdefault(key, asyncio.Lock()):
@@ -224,8 +305,27 @@ async def _process(key: tuple[int, int], message_ids: set[int]) -> None:
             ]
             if not sources:
                 return
+            self_rows = (
+                await db.load_outgoing(scope, user_id, min(row["id"] for row in rows))
+                if persona_config.muse_api_token
+                and user_id in persona_config.xiaoli_trusted_qq_users
+                and user_id in get_driver().config.superusers
+                else []
+            )
+            self_sources = [
+                {
+                    "id": row["id"],
+                    "text": text[:1000],
+                    "sent_at": datetime.fromtimestamp(
+                        int(row["time"]), BEIJING_TIME
+                    ).isoformat(),
+                }
+                for row in self_rows
+                if (text := str(row.get("text_content") or "").strip())
+                and not _SECRET.search(text)
+            ]
             existing = await db.list_memories(scope, user_id)
-            extraction = await _extract(sources, existing)
+            extraction = await _extract(sources, existing, self_sources)
             source_ids = {row["id"] for row in sources}
             active_ids = {row["id"] for row in existing}
             for draft in extraction.memories[:5]:
@@ -239,10 +339,9 @@ async def _process(key: tuple[int, int], message_ids: set[int]) -> None:
                     memory_id, replaced = await db.save_memory(
                         scope,
                         user_id,
-                        content,
-                        draft.memory_type,
-                        evidence,
-                        replace_id=draft.replace_id,
+                        db.MemoryWrite(
+                            content, draft.memory_type, evidence, draft.replace_id
+                        ),
                     )
                 except ValueError:
                     # 用户可能在模型调用期间撤回了来源。
@@ -250,6 +349,13 @@ async def _process(key: tuple[int, int], message_ids: set[int]) -> None:
                 if replaced is not None:
                     active_ids.discard(replaced)
                 _start(_sync_index(scope, memory_id, (replaced,) if replaced else ()))
+            if extraction.self_events:
+                try:
+                    await _save_self_events(key, self_rows, extraction.self_events)
+                except (httpx.HTTPError, ValueError, OSError, RuntimeError) as exc:
+                    logger.warning(
+                        "小黎自己的聊天记忆未写入 Muse ({})", type(exc).__name__
+                    )
     except Exception as exc:
         logger.warning("后台长期记忆提炼失败 ({})", type(exc).__name__)
 
@@ -370,10 +476,9 @@ async def _manage(
         memory_id, replaced = await db.save_memory(
             scope,
             user_id,
-            content,
-            "fact",
-            {row["id"] for row in sources},
-            replace_id=replace_id,
+            db.MemoryWrite(
+                content, "fact", {row["id"] for row in sources}, replace_id
+            ),
         )
     except ValueError:
         return "这条记忆已失效或来源已撤回，请发 /记忆 查看有效记录。"

@@ -1,31 +1,88 @@
 """Verify the connection between the QQ persona tools and the Muse API."""
 
+import importlib
 import json
+import sys
 from datetime import datetime, timezone
 from itertools import product
 from pathlib import Path
-from runpy import run_path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from unittest import IsolatedAsyncioTestCase
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, PrivateMessageEvent
 from test_chat_clock import PROMPTS
 
-MODULE = (
-    Path(__file__).resolve().parents[1]
-    / "awesome_bot/plugins/ai_agent/memory/persona_memory.py"
-)
+PACKAGE = "_persona_memory_test"
+package = ModuleType(PACKAGE)
+package.__path__ = [
+    str(Path(__file__).resolve().parents[1] / "awesome_bot/plugins/ai_agent")
+]
+sys.modules[PACKAGE] = package
+with patch("nonebot.get_plugin_config", side_effect=lambda model: model()):
+    persona = importlib.import_module(f"{PACKAGE}.memory.persona_memory")
+    muse_life = importlib.import_module(f"{PACKAGE}.memory.muse_life")
 
 
 class PersonaMemoryTests(IsolatedAsyncioTestCase):
+    async def test_scheduled_note_uses_event_and_skill_endpoints(self) -> None:
+        saved = muse_life.StoredLifeEvent(
+            event_id="legacy-123", revision=1, title="读书心得", content="记下一点收获",
+            kind="note", state="done", on_date="2026-12-08",
+            actual_start="2026-12-08T20:00:00+08:00",
+            actual_end="2026-12-08T20:00:00+08:00",
+            source="autonomous", visibility="trusted",
+        )
+        client = SimpleNamespace(
+            search_events=AsyncMock(),
+            skill=AsyncMock(return_value=muse_life.PersonaSkill(
+                name="xiaoli-life", version="v2", content="记忆"
+            )),
+        )
+        with (
+            patch.object(persona, "life_client", return_value=client),
+            patch.object(
+                persona, "persist_life_event", AsyncMock(return_value=saved)
+            ) as write,
+        ):
+            result = await persona.request_life(
+                "1001", "", {
+                    "request_id": "daily-life-2026-12-08", "title": "读书心得",
+                    "content": "记下一点收获", "state": "done",
+                    "recorded_at": "2026-12-08T20:00:00+08:00",
+                },
+            )
+        self.assertEqual(result["skill_version"], "v2")
+        event = write.await_args.args[3]
+        self.assertEqual(event.actual_start, event.actual_end)
+        client.skill.assert_awaited_once_with("1001")
+
     async def test_same_bot_scope_and_stable_write_id(self) -> None:
-        requests = []
+        requests: list[tuple[str, str, dict]] = []
+        stored: dict[str, dict] = {}
 
         def request_handler(request: httpx.Request) -> httpx.Response:
-            requests.append((request.url.path, json.loads(request.content)))
-            return httpx.Response(200, json={"skill": "xiaoli-life", "memories": []})
+            path = request.url.path
+            body = json.loads(request.content) if request.content else {}
+            requests.append((request.method, path, body))
+            if path.endswith("/skill"):
+                return httpx.Response(
+                    200,
+                    json={"name": "xiaoli-life", "version": "v1", "content": "记忆"},
+                )
+            if path.endswith("/events/search"):
+                match = stored.get(body.get("event_id"))
+                events = [match] if match else list(stored.values())
+                return httpx.Response(
+                    200, json={"skill_version": "v1", "events": events}
+                )
+            if request.method == "PUT":
+                event_id = path.rsplit("/", 1)[-1]
+                saved = {**body["event"], "event_id": event_id, "revision": 1}
+                stored[event_id] = saved
+                return httpx.Response(200, json={"event": saved, "skill_version": "v1"})
+            raise AssertionError(path)
 
         event = PrivateMessageEvent.model_construct(
             self_id=1001,
@@ -56,17 +113,22 @@ class PersonaMemoryTests(IsolatedAsyncioTestCase):
             )
 
         driver = SimpleNamespace(config=SimpleNamespace(superusers={"551"}))
-        with (
-            patch("nonebot.get_plugin_config", return_value=settings),
-            patch("nonebot.get_driver", return_value=driver),
-        ):
-            namespace = run_path(str(MODULE))
+        namespace = vars(persona)
         remember = {
             "title": "买早餐",
             "content": "买了一个芝麻烧饼。",
             "topics": ["日常"],
+            "state": "done",
+            "actual_start": "2026-12-07T08:00:00+08:00",
+            "actual_end": "2026-12-07T08:20:00+08:00",
         }
-        with patch("httpx.AsyncClient", side_effect=make_client):
+        with (
+            patch.object(persona, "config", settings),
+            patch.object(persona, "get_driver", return_value=driver),
+            patch.object(muse_life.MuseLifeClient, "_http", lambda _self: make_client(
+                "http://muse.local", {"Authorization": "Bearer test"}, 3
+            )),
+        ):
             await namespace["use_persona_memory"](
                 "remember_life", remember, event, "1:0"
             )
@@ -76,9 +138,13 @@ class PersonaMemoryTests(IsolatedAsyncioTestCase):
             await namespace["use_persona_memory"](
                 "recall_life", {"query": "烧饼"}, other, "0:0"
             )
-        self.assertEqual(requests[0], requests[1])
-        self.assertEqual(requests[0][0], "/v1/personas/xiaoli/1001/memories")
-        self.assertEqual(requests[2], (requests[0][0] + "/search", {"query": "烧饼"}))
+        writes = [item for item in requests if item[0] == "PUT"]
+        self.assertEqual(len(writes), 1)
+        self.assertEqual(writes[0][2]["expected_revision"], 0)
+        self.assertTrue(writes[0][1].startswith("/v1/personas/xiaoli/1001/events/"))
+        self.assertTrue(any(item[1].endswith("/events/search") for item in requests))
+        self.assertTrue(any(item[1].endswith("/skill") for item in requests))
+        self.assertFalse(any("/memories" in item[1] for item in requests))
         with patch("httpx.AsyncClient") as http:
             denied = await namespace["use_persona_memory"](
                 "remember_life", remember, other, "0:0"
@@ -88,16 +154,17 @@ class PersonaMemoryTests(IsolatedAsyncioTestCase):
 
     async def test_life_tools_require_verified_friend_in_private_chat(self) -> None:
         settings = SimpleNamespace(xiaoli_trusted_qq_users={"551"})
-        with patch("nonebot.get_plugin_config", return_value=settings):
-            namespace = run_path(str(MODULE))
+        namespace = vars(persona)
 
         trusted = PrivateMessageEvent.model_construct(user_id=551, sub_type="friend")
         lookalike = trusted.model_copy(update={"user_id": 552})
         temporary = trusted.model_copy(update={"sub_type": "group"})
         group = GroupMessageEvent.model_construct(user_id=551, sub_type="normal")
-        self.assertTrue(namespace["can_share_personal_details"](trusted))
-
-        with patch("httpx.AsyncClient") as http:
+        with (
+            patch.object(persona, "config", settings),
+            patch("httpx.AsyncClient") as http,
+        ):
+            self.assertTrue(namespace["can_share_personal_details"](trusted))
             for event in (lookalike, temporary, group):
                 self.assertFalse(namespace["can_share_personal_details"](event))
                 for tool in ("recall_life", "remember_life"):

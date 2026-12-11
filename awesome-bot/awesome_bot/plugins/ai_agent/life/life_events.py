@@ -119,6 +119,22 @@ async def sync_personal_event(
         await persist_life_event(muse, persona_id, event_id, stage)
 
 
+async def sync_mentioned_meal(
+    muse: MuseLifeClient, persona_id: str, sent_at: datetime, text: str
+) -> bool:
+    """Confirm a meal claim against the bot's dated routine before saving it."""
+    local = sent_at.astimezone(BEIJING_TIME)
+    now = datetime.now(BEIJING_TIME)
+    for number, meal in enumerate(meals_for(persona_id, local), start=1):
+        if not meal.dish or meal.dish not in text:
+            continue
+        event_id = f"meal-{local.date().isoformat()}-{number}"
+        for stage in _stages(_meal_event(meal), now):
+            await persist_life_event(muse, persona_id, event_id, stage)
+        return True
+    return False
+
+
 async def sync_routine_events(
     muse: MuseLifeClient, persona_id: str, now: datetime
 ) -> None:

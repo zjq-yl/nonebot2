@@ -59,6 +59,8 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
             "content": "想周末去挑一本小说。",
             "topics": ["日常"],
             "state": "planned",
+            "planned_start": "2026-12-12T15:00:00+08:00",
+            "planned_end": "2026-12-12T16:00:00+08:00",
         }
         message = SimpleNamespace(content=json.dumps(plan, ensure_ascii=False))
         response = SimpleNamespace(choices=[SimpleNamespace(message=message)])
@@ -100,7 +102,7 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
             [
                 {
                     **plan,
-                    "on_date": "2026-12-07",
+                    "recorded_at": "2026-12-07T09:00:00+08:00",
                     "request_id": "daily-life-2026-12-07-plan",
                 }
             ],
@@ -512,31 +514,6 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             life_time.calculate_interval("2026-12-07T12:00", "2026-12-07T13:00", now)
 
-    async def test_completed_meal_is_saved_once_with_times(self) -> None:
-        day = datetime(2026, 12, 7, 12, tzinfo=daily_life.BEIJING_TIME)
-        lunch = routine.meals_for("1001", day)[1]
-        saved: dict[str, dict] = {}
-
-        async def request(_persona: str, suffix: str, payload: dict) -> dict:
-            key = payload["request_id"]
-            if suffix == "/search":
-                return {"memories": [saved[key]] if key in saved else []}
-            saved[key] = payload
-            return {"memory": payload}
-
-        with patch.object(daily_life, "request_life", side_effect=request):
-            await daily_life.sync_completed_meals(
-                "1001", lunch.finished + timedelta(minutes=1)
-            )
-            await daily_life.sync_completed_meals(
-                "1001", lunch.finished + timedelta(minutes=2)
-            )
-        self.assertEqual(len(saved), 2)
-        entry = saved["meal-2026-12-07-午饭"]
-        self.assertEqual(entry["state"], "done")
-        self.assertIn(lunch.dish, entry["content"])
-        self.assertIn(f"{lunch.finished:%H:%M}", entry["content"])
-
     def test_personal_project_report_has_real_citations_and_abstention(self) -> None:
         report = project.run_personal_project("1001", date(2026, 12, 8))
         content = report.read_text(encoding="utf-8")
@@ -625,6 +602,22 @@ class DailyLifeTests(IsolatedAsyncioTestCase):
         count = muse.writes
         await life_events.sync_routine_events(muse, "1001", after_lunch)
         self.assertEqual(muse.writes, count)
+
+    async def test_mentioned_meal_needs_the_matching_routine_dish(self) -> None:
+        noon = datetime(2026, 12, 8, 12, tzinfo=daily_life.BEIJING_TIME)
+        meal = routine.meals_for("1001", noon)[1]
+        write = AsyncMock()
+        with patch.object(life_events, "persist_life_event", write):
+            matched = await life_events.sync_mentioned_meal(
+                SimpleNamespace(), "1001", noon, f"今天午饭吃了{meal.dish}"
+            )
+            unmatched = await life_events.sync_mentioned_meal(
+                SimpleNamespace(), "1001", noon, "今天午饭换了别的菜"
+            )
+        self.assertTrue(matched)
+        self.assertFalse(unmatched)
+        self.assertEqual(write.await_args_list[-1].args[2], "meal-2026-12-08-2")
+        self.assertEqual(write.await_args_list[-1].args[3].state, "done")
 
     async def test_muse_event_request_matches_shared_contract(self) -> None:
         event = muse_life.LifeEvent(

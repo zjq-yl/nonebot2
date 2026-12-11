@@ -15,7 +15,14 @@ from nonebot import get_bots, logger, on_command, require
 from nonebot.adapters.onebot.v11 import Message, MessageEvent
 from nonebot.params import CommandArg
 from openai import APIError, AsyncOpenAI
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 
 from ..memory.persona_memory import (  # noqa: TID252
     BEIJING_TIME,
@@ -42,10 +49,8 @@ from .life_routine import (
     PersonalPlan,
     find_personal_plan,
     meal_context,
-    meals_for,
     personal_plans,
     reserve_personal_plan,
-    sleeping_until,
 )
 from .life_time import life_time_snapshot
 from .life_work import run_work_check
@@ -71,6 +76,8 @@ _DAILY_INSTRUCTIONS = """\
 只知道日程开始或结束时，说到计划即可。只有程序给出真实结果时，才描述执行成果。
 这里的内容只涉及小黎自己。真实 QQ 联系人和他们的画像、账号、外部操作都不属于这条记录。
 有值得写的内容时，只输出 JSON 对象，字段为 title、content、topics、state。
+需要占用未来时间的计划优先按下方个人安排格式输出；若写 planned 记录，
+还必须提供有依据的 planned_start 和 planned_end（含 +08:00）。
 title 最多 60 字，content 一两句且最多 420 字。
 topics 从家庭、朋友、学校、工作、感情、旅行、日常中选一到三项。
 """
@@ -137,6 +144,16 @@ class DailyEntry(BaseModel):
     content: str = Field(min_length=1, max_length=420)
     topics: list[str] = Field(min_length=1, max_length=3)
     state: Literal["planned", "done"]
+    planned_start: datetime | None = None
+    planned_end: datetime | None = None
+
+    @model_validator(mode="after")
+    def require_plan_times(self) -> "DailyEntry":
+        if self.state == "planned" and not (
+            self.planned_start and self.planned_end
+        ):
+            raise ValueError("计划记录需要有依据的起止时间")
+        return self
 
     @field_validator("topics")
     @classmethod
@@ -152,60 +169,22 @@ _DAILY_DECISION = TypeAdapter(DailyEntry | ReadingPlan | PersonalPlan | None)
 async def _save_plan(
     persona_id: str, now: datetime, key: str, activity: Activity
 ) -> None:
-    if life_events_enabled():
-        # The local reservation is replayed by sync_routine_events if Muse is down.
-        await sync_personal_event(life_client(), persona_id, key, activity, now)
-        return
-    entry = DailyEntry(
-        title=activity.name,
-        content=(
-            f"我安排了{activity.start:%m月%d日 %H:%M}到{activity.end:%H:%M}，"
-            f"共{int((activity.end - activity.start).total_seconds() // 60)}分钟，"
-            f"这段时间准备{activity.name}。"
-        ),
-        topics=["日常"],
-        state="planned",
-    )
-    await _save_entry(persona_id, now.date(), key, entry)
+    # The local reservation is replayed by sync_routine_events if Muse is down.
+    await sync_personal_event(life_client(), persona_id, key, activity, now)
 
 
-async def _save_entry(persona_id: str, day: date, key: str, entry: DailyEntry) -> None:
+async def _save_entry(
+    persona_id: str, now: datetime, key: str, entry: DailyEntry
+) -> None:
     await request_life(
         persona_id,
         "",
-        {**entry.model_dump(), "on_date": day.isoformat(), "request_id": key},
+        {
+            **entry.model_dump(mode="json"),
+            "recorded_at": now.astimezone(BEIJING_TIME).isoformat(),
+            "request_id": key,
+        },
     )
-
-
-async def sync_completed_meals(persona_id: str, now: datetime) -> None:
-    """Keep the role's completed daily meals in Muse with stable request IDs."""
-    now = now.astimezone(BEIJING_TIME)
-    if sleeping_until(persona_id, now):
-        return
-    for meal in meals_for(persona_id, now):
-        if not meal.dish or now < meal.finished:
-            continue
-        key = f"meal-{now.date().isoformat()}-{meal.name}"
-        previous = await request_life(persona_id, "/search", {"request_id": key})
-        if previous["memories"]:
-            continue
-        duration = int((meal.finished - meal.arrived).total_seconds() // 60)
-        await _save_entry(
-            persona_id,
-            now.date(),
-            key,
-            DailyEntry(
-                title=f"{now:%m月%d日}{meal.name} · {meal.dish}",
-                content=(
-                    f"{now:%Y年%m月%d日}{meal.name}点了{meal.dish}，"
-                    f"{meal.ordered:%H:%M}点餐，{meal.arrived:%H:%M}送到，"
-                    f"{meal.arrived:%H:%M}至{meal.finished:%H:%M}吃饭，"
-                    f"持续{duration}分钟，{meal.finished:%H:%M}吃完。"
-                ),
-                topics=["日常"],
-                state="done",
-            ),
-        )
 
 
 async def _book_entry(
@@ -379,7 +358,7 @@ async def advance_life(
         entry = None
     if entry is not None:
         _validate_phase(entry, phase, workday=workday)
-        await _save_entry(persona_id, today, key, entry)
+        await _save_entry(persona_id, now, key, entry)
     else:
         await asyncio.to_thread(_stage_skipped, persona_id, key, record=True)
 
@@ -415,7 +394,7 @@ def _install_reading_command(client: AsyncOpenAI, model: str) -> None:
                 await reading.finish(previous["memories"][0]["content"])
             entry = await _book_entry(book, today, client, model)
             if entry is not None:
-                await _save_entry(persona_id, today, key, entry)
+                await _save_entry(persona_id, datetime.now(BEIJING_TIME), key, entry)
         except (httpx.HTTPError, APIError, LookupError, ValueError) as error:
             logger.warning("小黎的读书心得未保存 ({})", type(error).__name__)
             await reading.finish("这次没能完成查阅和记录，可以稍后再试")
@@ -443,8 +422,6 @@ def install_life_schedule(client: AsyncOpenAI, model: str) -> None:
                         "人物 Skill 事件同步未完成，稍后重试 ({})",
                         type(error).__name__,
                     )
-            else:
-                await sync_completed_meals(persona_id, now)
             if personal_project_time(now):
                 await asyncio.to_thread(run_personal_project, persona_id, now.date())
             await advance_life(persona_id, now, client, model)
