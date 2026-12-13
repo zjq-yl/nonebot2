@@ -40,6 +40,15 @@ async def invalidate_recent_messages(
         _ready_keys.discard(key)
 
 
+async def clear_recent_messages(
+    self_id: str, message_type: str, target_id: str
+) -> None:
+    key = cache_key(self_id, message_type, target_id)
+    async with _lock(key):
+        _ready_keys.discard(key)
+        await redis_pool.delete(key)
+
+
 async def _read(key: str) -> dict[str, Any] | None:
     # 重启后先从 MySQL 校准一次，也覆盖停机期间的数据库变更。
     if key not in _ready_keys:

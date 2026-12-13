@@ -7,7 +7,7 @@ from types import ModuleType
 from unittest import IsolatedAsyncioTestCase, TestCase
 from unittest.mock import AsyncMock, Mock
 
-from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message
+from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment
 
 PACKAGE = "_group_people_test"
 package = ModuleType(PACKAGE)
@@ -15,8 +15,8 @@ package.__path__ = [
     str(Path(__file__).resolve().parents[1] / "awesome_bot/plugins/ai_agent")
 ]
 sys.modules[PACKAGE] = package
-people = importlib.import_module(f"{PACKAGE}.group_people")
-group_reply = importlib.import_module(f"{PACKAGE}.group_reply")
+people = importlib.import_module(f"{PACKAGE}.group_chat.people")
+group_reply = importlib.import_module(f"{PACKAGE}.group_chat.reply")
 
 
 def line(
@@ -94,9 +94,18 @@ class GroupPeopleTests(TestCase):
         self.assertEqual(
             group_reply.group_message_audience(event, named_targets={12}), "other"
         )
-        self.assertNotEqual(
+        self.assertEqual(
             group_reply.group_message_audience(event, named_targets={100, 12}),
-            "direct",
+            "ambiguous",
+        )
+        addressed_other = event.model_copy(
+            update={"original_message": MessageSegment.at(12) + message}
+        )
+        self.assertEqual(
+            group_reply.group_message_audience(
+                addressed_other, named_targets={100, 12}
+            ),
+            "other",
         )
         another_group = event.model_copy(update={"group_id": 995})
         self.assertNotIn("北海", directory.names(another_group))

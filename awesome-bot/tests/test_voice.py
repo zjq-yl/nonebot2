@@ -22,7 +22,7 @@ modules.__path__ = [
 ]
 sys.modules[PACKAGE] = modules
 with patch("nonebot.get_plugin_config", side_effect=lambda model: model()):
-    voice = importlib.import_module(f"{PACKAGE}.voice")
+    voice = importlib.import_module(f"{PACKAGE}.media.voice")
 
 
 class VoiceTests(IsolatedAsyncioTestCase):

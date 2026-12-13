@@ -26,7 +26,7 @@ def stub(name, **attributes):
 
 
 stub("chroma.connection", run=AsyncMock())
-stub("chroma.embeddings", encode=Mock())
+stub("chroma.embeddings", encode=Mock(), split_text=Mock())
 stub("mysql.connection", mysql_pool=Mock())
 stub("redis.messages", get_recent_messages=AsyncMock())
 with patch("nonebot.get_plugin_config", return_value=config):
@@ -141,7 +141,7 @@ class RetrievalTests(unittest.IsolatedAsyncioTestCase):
         root.__path__ = []
         plugin = types.ModuleType(f"{root.__name__}.ai_agent")
         plugin.__path__ = [str(ROOT.parent / "ai_agent")]
-        long_term = types.ModuleType(f"{plugin.__name__}.long_term")
+        long_term = types.ModuleType(f"{plugin.__name__}.memory.long_term")
         scope = Scope(self_id="888", message_type="private", conversation_id=20)
         long_term.db = types.SimpleNamespace(list_memories=AsyncMock(return_value=[]))
         long_term.private_scope = AsyncMock(return_value=scope)
@@ -169,7 +169,7 @@ class RetrievalTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch("nonebot.require", return_value=storage),
         ):
-            tools = importlib.import_module(f"{plugin.__name__}.tools")
+            tools = importlib.import_module(f"{plugin.__name__}.memory.tools")
             event = PrivateMessageEvent.model_construct(
                 self_id=888, user_id=555, message_id=10
             )
@@ -261,7 +261,12 @@ class RetrievalTests(unittest.IsolatedAsyncioTestCase):
 class VectorRecallTests(unittest.IsolatedAsyncioTestCase):
     async def test_filters_scope_and_queries_ten_candidates_by_default(self):
         collection = Mock(
-            count=Mock(return_value=30), query=Mock(return_value=candidates([1]))
+            get=Mock(
+                return_value={
+                    "ids": [f"message:999:private:7:{i}" for i in range(10, 21)]
+                }
+            ),
+            query=Mock(return_value=candidates([1])),
         )
 
         async def run(operation):
@@ -276,7 +281,7 @@ class VectorRecallTests(unittest.IsolatedAsyncioTestCase):
             await vectors.search_messages(scope, " 问题 ", message_record_ids=ids)
         encode.assert_called_once_with(["问题"], query=True)
         arguments = collection.query.call_args.kwargs
-        self.assertEqual(arguments["n_results"], 10)
+        self.assertEqual(arguments["n_results"], len(ids))
         self.assertEqual(arguments["ids"], [f"message:999:private:7:{i}" for i in ids])
         self.assertEqual(
             arguments["where"]["$and"],
@@ -289,7 +294,7 @@ class VectorRecallTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_empty_collection_skips_embedding(self):
-        collection = Mock(count=Mock(return_value=0))
+        collection = Mock(get=Mock(return_value={"ids": []}))
 
         async def run(operation):
             return operation(collection)

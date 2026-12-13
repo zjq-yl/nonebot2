@@ -13,6 +13,7 @@ MySQL 保存原始消息、会话与记忆正文，Chroma 保存可以重建的�
 | api.py | 其他插件使用的统一接口，检索时回查 MySQL 有效记忆 |
 | mysql/messages.py | 接收事件、发送成功回调，共用私聊／群聊保存逻辑，保存后索引文本 |
 | mysql/queries.py | 按内部 ID 查原消息，或读取当前私聊／群聊的近期收发记录 |
+| mysql/memory_review.py | 增量读取聊天，写会话摘要和人物画像，并清理已总结的群聊原文 |
 | mysql/conversations.py | 私聊按机器人＋对方、群聊按机器人＋群号获取会话 ID |
 | redis/connection.py | Redis 连接池、启动检查和关闭清理 |
 | redis/messages.py | 近期聊天缓存、SQL 回填和保存后的增量更新 |
@@ -43,9 +44,13 @@ MySQL 保存成功后先更新 Redis 近期缓存，再为文本调用 Chroma �
 向量失败单独记录日志，MySQL 原文仍保留。现有长文本超长保护仍然有效，
 目前没有索引失败自动重试队列或历史记录自动补索引。
 
+记忆智能体每两小时检查一次新聊天。群聊消息成功总结后，它只删除摘要已覆盖的群原文，
+并清除对应的附件、原文来源关联、Redis 缓存和 Chroma 原文索引；未总结的新消息和私聊原文保留。
+会话摘要与人物观察继续保存在 MySQL，群聊上下文可读取保存的摘要。
+
 ## Agent 上下文
 
-`ai_agent/memory.py` 通过 `api.get_recent_messages` 优先读取 Redis 近期记录，
+`ai_agent/memory/history.py` 通过 `api.get_recent_messages` 优先读取 Redis 近期记录，
 缓存缺失时从 MySQL 回填，按时间整理给模型。
 私聊隔离到聊天对方，群聊读取该群所有成员和机器人的消息，不按发问者拆分；
 不同机器人、群和私聊之间隔离。用户消息带发送者名字及 QQ，机器人回复使用 `assistant`。

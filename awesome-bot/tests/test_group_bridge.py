@@ -17,10 +17,10 @@ package = ModuleType(PACKAGE)
 package.__path__ = [
     str(Path(__file__).resolve().parents[1] / "awesome_bot/plugins/ai_agent")
 ]
-memory = ModuleType(f"{PACKAGE}.memory")
+memory = ModuleType(f"{PACKAGE}.memory.history")
 memory.load_history = AsyncMock()
 memory.load_conversation_history = AsyncMock()
-persona = ModuleType(f"{PACKAGE}.persona_memory")
+persona = ModuleType(f"{PACKAGE}.memory.persona_memory")
 persona.can_share_personal_details = Mock(return_value=False)
 persona.is_admin_private = Mock(return_value=True)
 
@@ -31,7 +31,7 @@ with (
     ),
     patch("nonebot.require", return_value=SimpleNamespace(api=SimpleNamespace())),
 ):
-    bridge_module = importlib.import_module(f"{PACKAGE}.group_bridge")
+    bridge_module = importlib.import_module(f"{PACKAGE}.group_chat.bridge")
     settings_module = importlib.import_module(f"{PACKAGE}.config")
 
 
@@ -117,7 +117,6 @@ class GroupBridgeTests(IsolatedAsyncioTestCase):
         self.bot.send_group_msg.assert_awaited_once_with(
             group_id=70001,
             message=Message(MessageSegment.reply(87) + MessageSegment.text("群里回复")),
-            _timeout=5,
         )
 
     async def test_private_answer_reads_both_scopes_only_after_membership(self) -> None:

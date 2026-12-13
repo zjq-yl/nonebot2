@@ -22,6 +22,11 @@ PROMPTS = load_prompts()
 
 
 class ChatClockTests(TestCase):
+    def test_roleplay_does_not_replace_persona(self) -> None:
+        prompt = PROMPTS.build_system_prompt(0)
+        self.assertIn("始终以小黎的身份回应", prompt)
+        self.assertIn("不把这种设定写入记忆", prompt)
+
     def test_utc_night_is_beijing_morning(self) -> None:
         epoch = datetime(2026, 12, 8, 2, 30, tzinfo=timezone.utc).timestamp()
         self.assertEqual(

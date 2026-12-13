@@ -1,16 +1,41 @@
 """Private memories and their verified sources, backed by MySQL."""
 
+from dataclasses import dataclass
 from typing import Literal
 
-from ..schemas import ConversationScope
+from awesome_bot.plugins.db_storage.schemas import ConversationScope
+
 from .connection import mysql_pool
 
 MemoryType = Literal["fact", "preference", "event", "other"]
 
 
+@dataclass(frozen=True)
+class MemoryWrite:
+    content: str
+    memory_type: MemoryType
+    source_ids: set[int]
+    replace_id: int | None = None
+
+
+class MemoryWriteError(ValueError):
+    def __init__(
+        self, reason: Literal["private", "owner", "sources", "inactive"]
+    ) -> None:
+        messages = {
+            "private": "Long-term memory writes require a private conversation",
+            "owner": "The private conversation does not belong to this user",
+            "sources": (
+                "Memory sources are missing or outside this private conversation"
+            ),
+            "inactive": "The memory to correct is no longer active",
+        }
+        super().__init__(messages[reason])
+
+
 def _owner(scope: ConversationScope, user_id: str) -> dict:
     if scope.message_type != "private":
-        raise ValueError("Long-term memory writes require a private conversation")
+        raise MemoryWriteError("private")
     return {**scope.model_dump(), "user_id": user_id}
 
 
@@ -25,7 +50,7 @@ async def _lock_owner(values: dict) -> None:
         values,
     )
     if owner is None:
-        raise ValueError("The private conversation does not belong to this user")
+        raise MemoryWriteError("owner")
 
 
 async def _sources(values: dict, ids: set[int], *, platform_ids: bool) -> list[dict]:
@@ -61,6 +86,27 @@ async def load_sources(
     message_ids: set[int],
 ) -> list[dict]:
     return await _sources(_owner(scope, user_id), message_ids, platform_ids=True)
+
+
+async def load_outgoing(
+    scope: ConversationScope, user_id: str, after_record_id: int
+) -> list[dict]:
+    """Load this bot's recent replies in one verified private conversation."""
+    rows = await mysql_pool.fetch_all(
+        """
+        SELECT p.id, p.text_content, p.`time`
+        FROM private_messages AS p
+        JOIN conversations AS c ON c.id = p.conversation_id
+        WHERE c.id = :conversation_id AND c.self_id = :self_id
+          AND c.message_type = 'private' AND c.user_id = :user_id
+          AND p.self_id = :self_id AND p.peer_id = :user_id
+          AND p.user_id = :self_id AND p.direction = 'outgoing'
+          AND p.recalled_at IS NULL AND p.id > :after_record_id
+        ORDER BY p.id DESC LIMIT 100
+        """,
+        {**_owner(scope, user_id), "after_record_id": after_record_id},
+    )
+    return [dict(row) for row in reversed(rows)]
 
 
 async def list_memories(
@@ -143,8 +189,10 @@ async def recall_message(
         rows = await mysql_pool.fetch_all(
             """
             SELECT m.id FROM memory_sources AS s
-            JOIN memories AS m ON m.id = s.memory_id AND m.conversation_id = s.conversation_id
-            WHERE s.conversation_id = :conversation_id AND s.private_message_id = :source_id
+            JOIN memories AS m ON m.id = s.memory_id
+                AND m.conversation_id = s.conversation_id
+            WHERE s.conversation_id = :conversation_id
+              AND s.private_message_id = :source_id
               AND m.user_id = :user_id AND m.status = 'active'
             """,
             {
@@ -180,30 +228,29 @@ async def _active_memory(values: dict, memory_id: int) -> bool:
 async def save_memory(
     scope: ConversationScope,
     user_id: str,
-    content: str,
-    memory_type: MemoryType,
-    source_ids: set[int],
-    *,
-    replace_id: int | None = None,
+    write: MemoryWrite,
 ) -> tuple[int, int | None]:
     """检查来源、合并重复正文，再按需替换旧记忆，操作共用一次事务。"""
+    content = write.content
+    memory_type = write.memory_type
+    source_ids = write.source_ids
+    replace_id = write.replace_id
     values = _owner(scope, user_id)
     target = {"conversation_id": scope.conversation_id, "user_id": user_id}
     async with mysql_pool.transaction():
         await _lock_owner(values)
         sources = await _sources(values, source_ids, platform_ids=False)
         if not sources or {row["id"] for row in sources} != source_ids:
-            raise ValueError(
-                "Memory sources are missing or outside this private conversation"
-            )
+            raise MemoryWriteError("sources")
         if replace_id is not None and not await _active_memory(values, replace_id):
-            raise ValueError("The memory to correct is no longer active")
+            raise MemoryWriteError("inactive")
 
         memory_id = await mysql_pool.fetch_val(
             """
             SELECT id FROM memories
             WHERE conversation_id = :conversation_id AND user_id = :user_id
-              AND CAST(content AS BINARY) = CAST(:content AS BINARY) AND status = 'active'
+              AND CAST(content AS BINARY) = CAST(:content AS BINARY)
+              AND status = 'active'
               AND (valid_from IS NULL OR valid_from <= UTC_TIMESTAMP(6))
               AND (valid_until IS NULL OR valid_until > UTC_TIMESTAMP(6))
             ORDER BY id LIMIT 1

@@ -41,6 +41,10 @@ SETTINGS = SimpleNamespace(
     chat_model="test",
     chat_history_limit=30,
     chat_history_max_chars=12000,
+    poke_reply_chance=0.70,
+    poke_send_cooldown_seconds=10.0,
+    poke_busy_window_seconds=30.0,
+    poke_busy_incoming_messages=4,
 )
 
 

@@ -15,12 +15,12 @@ package = ModuleType(PACKAGE)
 package.__path__ = [
     str(Path(__file__).resolve().parents[1] / "awesome_bot/plugins/ai_agent")
 ]
-memory = ModuleType(f"{PACKAGE}.memory")
+memory = ModuleType(f"{PACKAGE}.memory.history")
 memory.load_history = AsyncMock(return_value=[])
 sys.modules[PACKAGE] = package
 sys.modules[memory.__name__] = memory
 with patch("nonebot.get_plugin_config", side_effect=lambda model: model()):
-    group_opener = importlib.import_module(f"{PACKAGE}.group_opener")
+    group_opener = importlib.import_module(f"{PACKAGE}.group_chat.opener")
 
 
 def group_event(message_id: int, *, sender: int = 555) -> GroupMessageEvent:
@@ -83,6 +83,23 @@ class GroupOpenerTests(IsolatedAsyncioTestCase):
         draft.assert_not_awaited()
         self.bot.send_group_msg.assert_not_awaited()
 
+    async def test_idle_lottery_waits_for_new_human_activity(self) -> None:
+        with (
+            patch.object(
+                self.opener, "_draft", AsyncMock(return_value="聊聊书法？")
+            ) as draft,
+            patch.object(group_opener, "random", return_value=0.50) as draw,
+        ):
+            await self.opener.observe(group_event(1))
+            window = self.opener._windows[self.key]
+            window.last_heard -= 31
+            await asyncio.wait_for(window.task, timeout=1)
+            await asyncio.sleep(0)
+            self.assertEqual(self.opener._windows, {})
+        draft.assert_awaited_once()
+        draw.assert_called_once()
+        self.bot.send_group_msg.assert_not_awaited()
+
     async def test_message_for_another_member_does_not_open_a_topic(self) -> None:
         event = group_event(1)
         event.original_message = MessageSegment.at(888) + event.message
@@ -107,7 +124,10 @@ class GroupOpenerTests(IsolatedAsyncioTestCase):
                 return "上一段接话"
             return "新的接话"
 
-        with patch.object(self.opener, "_draft", side_effect=draft) as mocked:
+        with (
+            patch.object(self.opener, "_draft", side_effect=draft) as mocked,
+            patch.object(group_opener, "random", return_value=0.10),
+        ):
             await self.opener.observe(group_event(1))
             window = self.opener._windows[self.key]
             window.last_heard -= 31
@@ -123,6 +143,5 @@ class GroupOpenerTests(IsolatedAsyncioTestCase):
         self.assertEqual(self.opener._windows, {})
         self.bot.send_group_msg.assert_awaited_once_with(
             group_id=20,
-            message=MessageSegment.text("新的接话"),
-            _timeout=8,
+            message=Message(MessageSegment.text("新的接话")),
         )

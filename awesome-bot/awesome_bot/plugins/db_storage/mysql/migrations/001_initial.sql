@@ -150,7 +150,7 @@ CREATE TABLE conversation_summaries (
     CONSTRAINT fk_summary_conversation FOREIGN KEY (conversation_id) REFERENCES conversations(id),
     CONSTRAINT fk_summary_private_boundary FOREIGN KEY (last_private_message_id, conversation_id) REFERENCES private_messages(id, conversation_id),
     CONSTRAINT fk_summary_group_boundary FOREIGN KEY (last_group_message_id, conversation_id) REFERENCES group_messages(id, conversation_id),
-    CONSTRAINT ck_summary_boundary CHECK ((last_private_message_id IS NOT NULL AND last_group_message_id IS NULL) OR (last_private_message_id IS NULL AND last_group_message_id IS NOT NULL))
+    CONSTRAINT ck_summary_boundary CHECK ((last_private_message_id IS NOT NULL AND last_group_message_id IS NULL) OR (last_private_message_id IS NULL AND last_group_message_id IS NOT NULL) OR (last_private_message_id IS NULL AND last_group_message_id IS NULL))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE memories (

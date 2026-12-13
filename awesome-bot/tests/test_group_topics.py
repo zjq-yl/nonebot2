@@ -9,7 +9,8 @@ from unittest import IsolatedAsyncioTestCase, TestCase
 from nonebot.adapters.onebot.v11 import GroupMessageEvent, Message, MessageSegment
 
 SOURCE = (
-    Path(__file__).resolve().parents[1] / "awesome_bot/plugins/ai_agent/group_reply.py"
+    Path(__file__).resolve().parents[1]
+    / "awesome_bot/plugins/ai_agent/group_chat/reply.py"
 )
 SPEC = spec_from_file_location("_group_topics_subject", SOURCE)
 assert SPEC is not None and SPEC.loader is not None
@@ -18,23 +19,33 @@ SPEC.loader.exec_module(group_reply)
 
 
 class TopicBatchTests(IsolatedAsyncioTestCase):
-    async def test_continuous_chat_keeps_recent_messages_and_stops_at_deadline(
+    async def test_continuous_chat_does_not_drop_messages_at_eight(
         self,
     ) -> None:
-        topic = group_reply.GroupTopic()
-        topic.opened_at -= 3
+        topic = group_reply.GroupTopic(max_wait_seconds=0)
         for index in range(12):
             topic.add(GroupMessageEvent.model_construct(message_id=index, time=index))
 
         batch = await asyncio.wait_for(topic.collect(), timeout=0.1)
-        self.assertEqual([event.message_id for event in batch], list(range(4, 12)))
+        self.assertEqual([event.message_id for event in batch], list(range(12)))
         self.assertEqual(topic.recent_messages(), [])
 
-    async def test_keeps_a_bounded_new_batch_while_the_quote_is_being_decided(
+    async def test_busy_batch_ends_at_time_limit_without_a_quiet_gap(
         self,
     ) -> None:
-        topic = group_reply.GroupTopic()
-        topic.opened_at -= 3
+        topic = group_reply.GroupTopic(quiet_seconds=10, max_wait_seconds=0.03)
+        topic.add(GroupMessageEvent.model_construct(message_id=0, time=0))
+        collecting = asyncio.create_task(topic.collect())
+        await asyncio.sleep(0.01)
+        self.assertFalse(collecting.done())
+        topic.add(GroupMessageEvent.model_construct(message_id=1, time=1))
+        batch = await asyncio.wait_for(collecting, timeout=0.2)
+        self.assertEqual([event.message_id for event in batch], [0, 1])
+
+    async def test_keeps_new_messages_while_the_reply_is_being_decided(
+        self,
+    ) -> None:
+        topic = group_reply.GroupTopic(quiet_seconds=0)
         topic.add(GroupMessageEvent.model_construct(message_id=1, time=1))
         first_batch = await topic.collect()
 
@@ -43,7 +54,7 @@ class TopicBatchTests(IsolatedAsyncioTestCase):
 
         self.assertEqual([event.message_id for event in first_batch], [1])
         self.assertEqual(
-            [event.message_id for event in topic.recent_messages()], list(range(4, 12))
+            [event.message_id for event in topic.recent_messages()], list(range(2, 12))
         )
 
 
@@ -56,8 +67,15 @@ class TopicReplyTests(TestCase):
             group_reply.parse_topic_reply(
                 "<JOIN:INTEREST:2:PUBLIC> 这题我遇到过。",
                 candidates,
-                allowed={1},
-                followups=set(),
+                group_reply.TopicReplyPolicy({1}, set()),
+            ),
+            group_reply.GroupTopicReply(second, "这题我遇到过。", "INTEREST"),
+        )
+        self.assertEqual(
+            group_reply.parse_topic_reply(
+                "<JOIN:INTEREST:2:PUBLIC> 这题我遇到过。</JOIN>",
+                candidates,
+                group_reply.TopicReplyPolicy({1}, set()),
             ),
             group_reply.GroupTopicReply(second, "这题我遇到过。", "INTEREST"),
         )
@@ -78,30 +96,25 @@ class TopicReplyTests(TestCase):
                     group_reply.parse_topic_reply(
                         text,
                         candidates,
-                        allowed={1},
-                        followups=set(),
+                        group_reply.TopicReplyPolicy({1}, set()),
                     )
                 )
 
-    def test_only_real_followups_bypass_the_topic_cooldown(self) -> None:
+    def test_followup_requires_a_known_previous_reply(self) -> None:
         event = GroupMessageEvent.model_construct(self_id=123, message_id=10)
         self.assertEqual(
             group_reply.parse_topic_reply(
                 "<JOIN:FOLLOW_UP:1:123> 第二种可以先看引用。",
                 [event],
-                allowed={0},
-                followups={0},
-                followups_only=True,
+                group_reply.TopicReplyPolicy({0}, {0}),
             ),
             group_reply.GroupTopicReply(event, "第二种可以先看引用。", "FOLLOW_UP"),
         )
         self.assertIsNone(
             group_reply.parse_topic_reply(
-                "<JOIN:ABOUT_ME:1:PUBLIC> 这是我的资料助手。",
+                "<JOIN:FOLLOW_UP:1:123> 第二种可以先看引用。",
                 [event],
-                allowed={0},
-                followups={0},
-                followups_only=True,
+                group_reply.TopicReplyPolicy({0}, set()),
             )
         )
 
@@ -115,15 +128,73 @@ class TopicReplyTests(TestCase):
         )
         reply = "<JOIN:GROUP_CALL:1:PUBLIC>我在呢"
         self.assertEqual(
-            group_reply.parse_topic_reply(reply, [call], allowed={0}, followups=set()),
+            group_reply.parse_topic_reply(
+                reply, [call], group_reply.TopicReplyPolicy({0}, set())
+            ),
             group_reply.GroupTopicReply(call, "我在呢", "GROUP_CALL"),
         )
-        self.assertIsNone(
+        self.assertEqual(
             group_reply.parse_topic_reply(
                 reply,
                 [broadcast],
-                allowed={0},
-                followups=set(),
+                group_reply.TopicReplyPolicy({0}, set()),
+            ),
+            group_reply.GroupTopicReply(broadcast, "我在呢", "GROUP_CALL"),
+        )
+
+    def test_optional_reply_must_fit_in_one_short_group_message(self) -> None:
+        event = GroupMessageEvent.model_construct(self_id=123, message_id=10)
+        short = "这条我知道，可以先看看日志里的时间"
+        long = "我把可能的原因逐一说明，" * 8
+        self.assertIsNotNone(
+            group_reply.parse_topic_reply(
+                f"<JOIN:INTEREST:1:PUBLIC> {short}",
+                [event],
+                group_reply.TopicReplyPolicy({0}, set()),
+            )
+        )
+        self.assertIsNone(
+            group_reply.parse_topic_reply(
+                f"<JOIN:INTEREST:1:PUBLIC> {long}",
+                [event],
+                group_reply.TopicReplyPolicy({0}, set()),
+            )
+        )
+
+    def test_ambiguous_addressee_can_only_receive_a_clarifying_question(self) -> None:
+        event = GroupMessageEvent.model_construct(
+            self_id=123, message_id=10, original_message=Message()
+        )
+        question = "<JOIN:ASK_WHO:1:123>你是在问我，还是在问另一位同名的群友？"
+        self.assertIsNotNone(
+            group_reply.parse_topic_reply(
+                question,
+                [event],
+                group_reply.TopicReplyPolicy({0}, set(), {0}),
+            )
+        )
+        for reply in (
+            "<JOIN:ABOUT_ME:1:123>我来回答",
+            "<JOIN:ASK_WHO:1:PUBLIC>你在问谁？",
+        ):
+            with self.subTest(reply=reply):
+                self.assertIsNone(
+                    group_reply.parse_topic_reply(
+                        reply,
+                        [event],
+                        group_reply.TopicReplyPolicy({0}, set(), {0}),
+                    )
+                )
+        directed_elsewhere = event.model_copy(
+            update={
+                "original_message": MessageSegment.at(456) + Message("小黎你怎么看")
+            }
+        )
+        self.assertIsNone(
+            group_reply.parse_topic_reply(
+                question,
+                [directed_elsewhere],
+                group_reply.TopicReplyPolicy({0}, set(), {0}),
             )
         )
 
@@ -140,8 +211,9 @@ class AudienceTests(TestCase):
             ("好，那你改完再叫我", None, 555, "other"),
             ("让小黎也帮我们看看日志吧", 555, None, "mixed"),
             ("我贴张图，大家怎么看", 555, None, "mixed"),
-            ("小黎，这个日志你能看下吗", 555, None, "direct"),
+            ("小黎，这个日志你能看下吗", 555, None, "mixed"),
             ("小黎说的那种缓存还挺好用", None, None, "open"),
+            ("小黎你看看", 555, None, "mixed"),
             ("阿明复述了一句：『小黎，你来一下』", None, None, "open"),
             ("那第二种呢", None, None, "open"),
             ("哈哈哈😂", None, None, "noise"),
@@ -163,3 +235,15 @@ class AudienceTests(TestCase):
                     reply=reply,
                 )
                 self.assertEqual(group_reply.group_message_audience(event), expected)
+
+    def test_everyone_mention_is_public_without_a_question(self) -> None:
+        message = Message("开始聊吧")
+        event = GroupMessageEvent.model_construct(
+            self_id=123,
+            user_id=888,
+            group_id=100,
+            message=message,
+            original_message=MessageSegment.at("all") + message,
+            reply=None,
+        )
+        self.assertEqual(group_reply.group_message_audience(event), "open")
